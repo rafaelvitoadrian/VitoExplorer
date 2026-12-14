@@ -61,7 +61,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   release:
-    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && github.event.repository.private
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'rafaelvitoadrian/VitoExplorer'
     needs: verify
     runs-on: windows-2022
     permissions:

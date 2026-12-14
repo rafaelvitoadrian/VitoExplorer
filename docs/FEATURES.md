@@ -164,7 +164,7 @@ Semua baris berikut adalah kriteria penerimaan dari U. Status eksekusi aplikasi,
 | V07 | P1 | Round-trip arsip pesan dan definisi, file rusak, XPath namespace, JSONPath kosong, ACL ditolak, edit dengan/tanpa asli. | Bandingkan byte dan properti portabel, perbedaan schema, hak dan efek kesalahan. |
 | V08 | P2 | Bulk send dengan jeda, overflow jumlah, cancel dan data menyerupai BinaryFormatter yang rusak. | Total terkirim benar, sisa dibatalkan, tampilan hanya-baca tanpa pemuatan assembly atau eksekusi payload. |
 | V09 | P0 | GitHub Actions pada Windows, rustfmt, clippy dengan -D warnings, test workspace, uji MSMQ terisolasi, build release x64 MSVC, kemas installer, uji pasang dan jalankan di Windows bersih. | Log tiap langkah, versi toolchain, status fitur MSMQ dan pemeriksaan EXE. Bila runner tidak mendukung MSMQ, perlukan runner Windows yang mendukungnya sebelum meluluskan integrasi. |
-| V10 | P0 | Rilis di repo privat melalui tag versi setelah semua pemeriksaan wajib lulus. | Usulan satu aset unggahan `VitoExplorer-VE-Setup-x64.exe`, checksum pada catatan rilis. Arsip kode sumber otomatis GitHub terpisah dari aset unggahan. |
+| V10 | P0 | Rilis di repo VitoExplorer yang saat ini publik melalui tag versi setelah semua pemeriksaan wajib lulus. | Usulan satu aset unggahan `VitoExplorer-VE-Setup-x64.exe`, checksum pada catatan rilis. Arsip kode sumber otomatis GitHub terpisah dari aset unggahan. |
 
 ## Checklist fase
 
@@ -207,7 +207,7 @@ Empat belas uji core dan dua uji sys lulus. Clippy MSVC lulus setelah tipe chann
 
 ### Fase 6 · catatan verifikasi
 
-Rust stable 1.100.1 di Linux. cargo fmt --all --check lulus. cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings lulus. cargo test --locked --workspace menghasilkan 18 uji core dan 2 uji sys lulus dengan 0 gagal. actionlint 1.7.12 lulus. Lima uji Windows masih BELUM TERVERIFIKASI, mencakup Unicode dan body besar, purge dan queue hilang, transaksi, akses ditolak, paging 100.001 pesan dan host tidak tersedia. Workflow Windows dirancang untuk menguji pemasangan dan peluncuran, lalu merilis satu installer VitoExplorer-VE-Setup-x64.exe lewat tag v0.1.0. Push privat, build, pengujian UI dan rilis belum berjalan. Remote dan system queue masih hanya-baca. Uji host tidak tersedia menggunakan domain .invalid. Pengujian pada jaringan AD nyata masih diperlukan.
+Rust stable 1.100.1 di Linux. cargo fmt --all --check lulus. cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings lulus. cargo test --locked --workspace menghasilkan 18 uji core dan 2 uji sys lulus dengan 0 gagal. actionlint 1.7.12 lulus. Lima uji Windows masih BELUM TERVERIFIKASI, mencakup Unicode dan body besar, purge dan queue hilang, transaksi, akses ditolak, paging 100.001 pesan dan host tidak tersedia. Workflow Windows dirancang untuk menguji pemasangan dan peluncuran, lalu merilis satu installer VitoExplorer-VE-Setup-x64.exe lewat tag v0.1.0. Pada pemeriksaan lokal awal, build, pengujian UI dan rilis masih menunggu runner GitHub Windows. Remote dan system queue masih hanya-baca. Uji host tidak tersedia menggunakan domain .invalid. Pengujian pada jaringan AD nyata masih diperlukan.
 
 <!-- refs -->
 
