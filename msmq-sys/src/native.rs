@@ -554,3 +554,18 @@ pub fn send(format: &str, msg: &Message, tx: Option<&Transaction>) -> Result<[u8
     f.check()?;
     Ok(id)
 }
+
+// Thread-affine guard. All queue and transaction handles drop before COM exits.
+pub struct Apartment(std::marker::PhantomData<std::rc::Rc<()>>);
+impl Apartment {
+    pub fn enter() -> Result<Self> {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? }
+        Ok(Self(std::marker::PhantomData))
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Com::CoUninitialize() }
+    }
+}

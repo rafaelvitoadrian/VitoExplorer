@@ -193,6 +193,10 @@ Dua uji portabel lulus di Linux. Clippy target x86_64-pc-windows-msvc dengan -D 
 
 Tujuh uji mock dan dua uji pembungkus lulus, 0 gagal. Clippy Windows MSVC lulus. Mock mencakup batch atomik, kegagalan send kedua, commit ambigu, pembatalan, perubahan jumlah, hak akses, seleksi dan copy tanpa verifikasi. Integrasi Windows masih menunggu runner.
 
+### Fase 3 · catatan verifikasi
+
+Clippy Windows MSVC lulus setelah perbaikan enum dan pembacaan UTF-16. Sembilan uji Linux lulus. UI dan dataset 100.000+ belum dijalankan. Implementasi awal membatasi remote serta system ke read-only dan perubahan ke queue aplikasi lokal. Statistik refresh 15 detik, tabel peek 500 baris per halaman. Batas preview 64 KiB body dan 16 KiB extension.
+
 <!-- refs -->
 
 [ad]: <https://learn.microsoft.com/en-us/previous-versions/windows/desktop/msmq/ms705032(v=vs.85)>

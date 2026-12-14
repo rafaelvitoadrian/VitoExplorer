@@ -1,0 +1,577 @@
+mod worker;
+use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
+use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui_extras::{Column, TableBuilder};
+use msmq_core::{Action, Header, Message, Plan, Queue, Request, Settings};
+use msmq_sys as mq;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
+use worker::*;
+
+pub fn run() -> eframe::Result<()> {
+    tracing_subscriber::fmt().init();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1350., 820.])
+            .with_min_inner_size([920., 600.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "VitoExplorer VE",
+        options,
+        Box::new(|cc| {
+            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            let mut dock = DockState::new(vec![Pane::Messages]);
+            dock.main_surface_mut()
+                .split_right(NodeIndex::root(), 0.65, vec![Pane::Inspector]);
+            Ok(Box::new(App {
+                dock,
+                sessions: vec![Session::new(&cc.egui_ctx, ".".into())],
+                host: String::new(),
+                active: 0,
+            }))
+        }),
+    )
+}
+enum Pane {
+    Messages,
+    Inspector,
+}
+struct App {
+    dock: DockState<Pane>,
+    sessions: Vec<Session>,
+    host: String,
+    active: usize,
+}
+enum Dialog {
+    Create {
+        label: String,
+        private: bool,
+        tx: bool,
+    },
+    Compose {
+        label: String,
+        body: String,
+    },
+    Props(Settings),
+    Confirm(Box<Plan>),
+}
+struct Session {
+    worker: Worker,
+    host: String,
+    read_only: bool,
+    busy: bool,
+    entries: Vec<Entry>,
+    queue: Option<Queue>,
+    rows: Vec<Header>,
+    page: usize,
+    selected: BTreeSet<usize>,
+    preview: Option<Box<Preview>>,
+    view: usize,
+    dialog: Option<Dialog>,
+    status: String,
+    diagnostics: String,
+    auto: bool,
+    last_refresh: Instant,
+    destination: Option<Queue>,
+}
+impl Session {
+    fn new(ctx: &egui::Context, host: String) -> Self {
+        let mut s = Self {
+            worker: Worker::new(ctx.clone()),
+            host,
+            read_only: true,
+            busy: false,
+            entries: vec![],
+            queue: None,
+            rows: vec![],
+            page: 0,
+            selected: BTreeSet::new(),
+            preview: None,
+            view: 0,
+            dialog: None,
+            status: String::new(),
+            diagnostics: String::new(),
+            auto: true,
+            last_refresh: Instant::now(),
+            destination: None,
+        };
+        s.refresh();
+        s
+    }
+    fn dispatch(&mut self, job: Job) {
+        if !self.busy {
+            self.busy = self.worker.send(job);
+            if !self.busy {
+                self.status = "Worker tidak tersedia".into()
+            }
+        }
+    }
+    fn refresh(&mut self) {
+        self.last_refresh = Instant::now();
+        self.dispatch(Job::Refresh(self.host.clone(), self.read_only))
+    }
+    fn reset(&mut self) {
+        self.selected.clear();
+        self.preview = None;
+        self.rows.clear();
+        self.page = 0;
+    }
+    fn load(&mut self, index: usize) {
+        if let Some(q) = self.queue.clone() {
+            self.dispatch(Job::Page(q, index))
+        }
+    }
+    fn poll(&mut self) {
+        if self.busy
+            && let Some(reply) = self.worker.receive()
+        {
+            self.busy = false;
+            match reply {
+                Err(e) => self.status = e,
+                Ok(Update::Tree(entries, errors)) => {
+                    self.entries = entries;
+                    self.diagnostics = errors;
+                    self.last_refresh = Instant::now();
+                }
+                Ok(Update::Rows(rows, page)) => {
+                    self.reset();
+                    self.rows = rows;
+                    self.page = page;
+                }
+                Ok(Update::Preview(value)) => self.preview = Some(value),
+                Ok(Update::Review(plan)) => self.dialog = Some(Dialog::Confirm(plan)),
+                Ok(Update::Changed(text)) => {
+                    self.status = text;
+                    self.reset();
+                    self.queue = None;
+                    self.destination = None;
+                    self.refresh();
+                }
+                Ok(Update::Properties(s)) => self.dialog = Some(Dialog::Props(s)),
+            }
+        }
+        if self.auto
+            && self.dialog.is_none()
+            && !self.busy
+            && self.last_refresh.elapsed() > Duration::from_secs(15)
+        {
+            self.refresh()
+        }
+    }
+    fn selection(&self) -> Vec<Header> {
+        self.selected
+            .iter()
+            .filter_map(|&i| self.rows.get(i).cloned())
+            .collect()
+    }
+    fn review(&mut self, action: Action) {
+        if let Some(queue) = self.queue.clone() {
+            self.dispatch(Job::Review(Request {
+                queue,
+                selection: self.selection(),
+                action,
+            }))
+        }
+    }
+    fn can_write(&self) -> bool {
+        !self.read_only && self.queue.as_ref().is_some_and(|q| q.writable().is_ok())
+    }
+    fn queue_actions(&mut self, ui: &mut Ui) {
+        if let Some(q) = self.queue.clone() {
+            if ui.button("Properti").clicked() {
+                self.dispatch(Job::Properties(q))
+            }
+            ui.add_enabled_ui(self.can_write(), |ui| {
+                if ui.button("Purge…").clicked() {
+                    self.review(Action::Purge)
+                }
+                if ui.button("Hapus queue…").clicked() {
+                    self.review(Action::DeleteQueue)
+                }
+            });
+        }
+    }
+    fn tree(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Queue");
+            if ui.button("Refresh").clicked() {
+                self.refresh()
+            }
+            if ui
+                .add_enabled(!self.read_only, egui::Button::new("+ Baru"))
+                .clicked()
+            {
+                self.dialog = Some(Dialog::Create {
+                    label: String::new(),
+                    private: true,
+                    tx: false,
+                })
+            }
+        });
+        ui.checkbox(&mut self.auto, "Perbarui statistik tiap 15 dtk");
+        if !self.diagnostics.is_empty() {
+            ui.colored_label(Color32::GOLD, &self.diagnostics);
+        }
+        ui.separator();
+        ScrollArea::vertical().show(ui, |ui| {
+            for group in ["Private", "Public · AD", "Journal", "System"] {
+                egui::CollapsingHeader::new(group)
+                    .default_open(group == "Private" || group == "System")
+                    .show(ui, |ui| {
+                        for i in 0..self.entries.len() {
+                            if self.entries[i].group != group {
+                                continue;
+                            }
+                            let e = &self.entries[i];
+                            let q = e.queue.clone();
+                            let name = q.name.rsplit('\\').next().unwrap_or(&q.name);
+                            let active = self.queue.as_ref() == Some(&q);
+                            let response = ui
+                                .selectable_label(active, format!("{name}\n{}", e.stats))
+                                .on_hover_text(&q.name);
+                            if response.clicked() || (response.secondary_clicked() && !active) {
+                                self.reset();
+                                self.queue = Some(q.clone());
+                                self.load(0);
+                            }
+                            if active {
+                                response.context_menu(|ui| self.queue_actions(ui));
+                            }
+                            if response.dnd_release_payload::<Vec<usize>>().is_some()
+                                && self.can_write()
+                            {
+                                self.review(if ui.input(|i| i.modifiers.ctrl) {
+                                    Action::Copy(q)
+                                } else {
+                                    Action::Move(q)
+                                })
+                            }
+                        }
+                    });
+            }
+        });
+    }
+    fn actions(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(self.can_write(), |ui| {
+            if ui.button("Kirim…").clicked() {
+                self.dialog = Some(Dialog::Compose {
+                    label: String::new(),
+                    body: String::new(),
+                })
+            }
+            ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
+                if ui.button("Hapus pesan…").clicked() {
+                    self.review(Action::Delete)
+                }
+                egui::ComboBox::from_id_salt("destination")
+                    .selected_text(
+                        self.destination
+                            .as_ref()
+                            .map_or("Pilih tujuan", |q| &q.name),
+                    )
+                    .show_ui(ui, |ui| {
+                        for e in &self.entries {
+                            if e.queue.writable().is_ok() && self.queue.as_ref() != Some(&e.queue) {
+                                ui.selectable_value(
+                                    &mut self.destination,
+                                    Some(e.queue.clone()),
+                                    &e.queue.name,
+                                );
+                            }
+                        }
+                    });
+                if let Some(q) = self.destination.clone() {
+                    if ui.button("Salin…").clicked() {
+                        self.review(Action::Copy(q.clone()))
+                    }
+                    if ui.button("Pindah…").clicked() {
+                        self.review(Action::Move(q))
+                    }
+                }
+            });
+        });
+    }
+    fn table(&mut self, ui: &mut Ui) {
+        let Some(q) = self.queue.clone() else {
+            ui.centered_and_justified(|ui| ui.label("Pilih queue untuk membaca dengan Peek"));
+            return;
+        };
+        ui.heading(&q.name);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Muat ulang").clicked() {
+                self.load(0)
+            }
+            if ui
+                .add_enabled(self.page > 0, egui::Button::new("Sebelumnya"))
+                .clicked()
+            {
+                self.load(self.page - 1)
+            }
+            ui.label(format!(
+                "Halaman {} · {} dipilih",
+                self.page + 1,
+                self.selected.len()
+            ));
+            if ui
+                .add_enabled(self.rows.len() == PAGE, egui::Button::new("Berikutnya"))
+                .clicked()
+            {
+                self.load(self.page + 1)
+            }
+            self.queue_actions(ui);
+        });
+        ui.horizontal_wrapped(|ui| self.actions(ui));
+        ui.small(
+            "Ctrl+klik untuk multi-select. Seret ke queue untuk pindah, Ctrl+seret untuk menyalin.",
+        );
+        let mut clicked = None;
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .sense(egui::Sense::click_and_drag())
+            .column(Column::initial(70.))
+            .column(Column::remainder().at_least(80.).clip(true))
+            .column(Column::initial(80.))
+            .column(Column::initial(104.))
+            .column(Column::initial(56.))
+            .header(25., |mut row| {
+                for name in ["No.", "Label", "Byte", "Kirim (Unix)", "Prioritas"] {
+                    row.col(|ui| {
+                        ui.strong(name);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(25., self.rows.len(), |mut row| {
+                    let i = row.index();
+                    let h = &self.rows[i];
+                    row.set_selected(self.selected.contains(&i));
+                    for value in [
+                        (i + self.page * PAGE + 1).to_string(),
+                        h.label.clone(),
+                        h.size.to_string(),
+                        h.sent.to_string(),
+                        h.priority.to_string(),
+                    ] {
+                        row.col(|ui| {
+                            ui.label(value);
+                        });
+                    }
+                    let response = row.response();
+                    if response.clicked() || response.drag_started() && !self.selected.contains(&i)
+                    {
+                        clicked = Some(i)
+                    }
+                    if response.drag_started() {
+                        response.dnd_set_drag_payload(vec![i]);
+                    }
+                })
+            });
+        if let Some(i) = clicked {
+            if !ui.input(|i| i.modifiers.ctrl) {
+                self.selected.clear()
+            }
+            if !self.selected.insert(i) {
+                self.selected.remove(&i);
+            }
+            self.preview = None;
+            if self.selected.contains(&i) {
+                self.dispatch(Job::Preview(q, self.rows[i].clone()))
+            }
+        }
+    }
+    fn inspect(&mut self, ui: &mut Ui) {
+        let Some(p) = &self.preview else {
+            ui.label("Pilih pesan untuk menampilkan properti dan body.");
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, _)) in p.views.iter().enumerate() {
+                ui.selectable_value(&mut self.view, i, *label);
+            }
+        });
+        if p.msg.body.len() > 65536 || p.msg.extension.len() > 16384 {
+            ui.colored_label(
+                Color32::GOLD,
+                "Preview dibatasi 64 KiB body / 16 KiB extension.",
+            );
+        }
+        ui.separator();
+        ScrollArea::both().show(ui, |ui| ui.monospace(&p.views[self.view].1));
+    }
+    fn modal(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.dialog.take() else {
+            return;
+        };
+        let mut close = false;
+        let mut accept = false;
+        egui::Modal::new(egui::Id::new("review")).show(ctx, |ui| {
+            ui.set_width(450.);
+            match &mut dialog {
+                Dialog::Confirm(p) => {
+                    ui.heading("Tinjau operasi");
+                    ui.label(p.description());
+                }
+                Dialog::Create { label, private, tx } => {
+                    ui.heading("Buat queue");
+                    ui.text_edit_singleline(label);
+                    ui.checkbox(private, "Private (nonaktif untuk Public AD)");
+                    ui.checkbox(tx, "Transactional");
+                }
+                Dialog::Compose { label, body } => {
+                    ui.heading("Pesan baru · UTF-8");
+                    ui.label("Label");
+                    ui.text_edit_singleline(label);
+                    ui.label("Body");
+                    ui.add(egui::TextEdit::multiline(body).desired_rows(10));
+                }
+                Dialog::Props(s) => {
+                    ui.heading("Properti queue");
+                    ui.label(format!("Transactional: {}", s.transactional));
+                    ui.label("Label");
+                    ui.text_edit_singleline(&mut s.label);
+                    ui.add(egui::DragValue::new(&mut s.quota_kb).suffix(" KB"));
+                    ui.checkbox(&mut s.journal, "Journal");
+                }
+            }
+            ui.horizontal(|ui| {
+                close =
+                    ui.button("Batal").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let ok = if matches!(dialog, Dialog::Confirm(_)) {
+                    "Konfirmasi"
+                } else {
+                    "Lanjut"
+                };
+                accept = ui
+                    .add_enabled(!self.read_only, egui::Button::new(ok))
+                    .clicked();
+            });
+        });
+        if close {
+            return;
+        }
+        if !accept {
+            self.dialog = Some(dialog);
+            return;
+        }
+        match dialog {
+            Dialog::Confirm(p) => self.dispatch(Job::Apply(*p)),
+            Dialog::Props(s) => self.review(Action::Configure(s)),
+            Dialog::Create { label, private, tx } => match mq::path(".", &label, private) {
+                Ok(path) => self.dispatch(Job::Create(path, tx)),
+                Err(e) => self.status = e.to_string(),
+            },
+            Dialog::Compose { label, body } => self.review(Action::Send(Message {
+                header: Header {
+                    label,
+                    delivery: 1,
+                    priority: 3,
+                    ..Default::default()
+                },
+                body: body.into_bytes(),
+                ..Default::default()
+            })),
+        }
+    }
+}
+impl TabViewer for Session {
+    type Tab = Pane;
+    fn title(&mut self, t: &mut Pane) -> egui::WidgetText {
+        match t {
+            Pane::Messages => "Pesan",
+            Pane::Inspector => "Inspektur",
+        }
+        .into()
+    }
+    fn is_closeable(&self, _: &Pane) -> bool {
+        false
+    }
+    fn ui(&mut self, ui: &mut Ui, t: &mut Pane) {
+        ui.add_enabled_ui(!self.busy && self.dialog.is_none(), |ui| match t {
+            Pane::Messages => self.table(ui),
+            Pane::Inspector => self.inspect(ui),
+        });
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_secs(1));
+        for s in &mut self.sessions {
+            s.poll()
+        }
+        egui::TopBottomPanel::top("connections").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("VE")
+                        .size(22.)
+                        .strong()
+                        .color(Color32::from_rgb(92, 218, 201)),
+                );
+                ui.strong("VitoExplorer");
+                ui.separator();
+                for (i, s) in self.sessions.iter().enumerate() {
+                    ui.selectable_value(
+                        &mut self.active,
+                        i,
+                        if s.host == "." { "Lokal" } else { &s.host },
+                    );
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.host)
+                        .hint_text("Host remote")
+                        .desired_width(140.),
+                );
+                if ui.button("Hubungkan").clicked() && mq::path(&self.host, "q", true).is_ok() {
+                    if let Some(i) = self
+                        .sessions
+                        .iter()
+                        .position(|s| s.host.eq_ignore_ascii_case(&self.host))
+                    {
+                        self.active = i
+                    } else {
+                        self.active = self.sessions.len();
+                        self.sessions
+                            .push(Session::new(ctx, std::mem::take(&mut self.host)));
+                    }
+                }
+            });
+        });
+        let s = &mut self.sessions[self.active];
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if s.busy {
+                    ui.spinner();
+                }
+                if ui
+                    .add_enabled(
+                        !s.busy && s.host == "." && s.dialog.is_none(),
+                        egui::Checkbox::new(&mut s.read_only, "Read-only"),
+                    )
+                    .changed()
+                {
+                    s.reset();
+                    s.queue = None;
+                    s.destination = None;
+                    s.entries.clear();
+                    s.refresh();
+                }
+                if s.host != "." {
+                    ui.label("Remote · hanya baca");
+                }
+                ui.separator();
+                ui.label(&s.status);
+            });
+        });
+        egui::SidePanel::left("queues")
+            .default_width(256.)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!s.busy && s.dialog.is_none(), |ui| s.tree(ui));
+            });
+        egui::CentralPanel::default()
+            .show(ctx, |ui| DockArea::new(&mut self.dock).show_inside(ui, s));
+        s.modal(ctx);
+    }
+}

@@ -161,11 +161,7 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
             return Err(Error::Refused("Seleksi kosong atau duplikat"));
         }
     }
-    let count = if matches!(request.action, Action::Send(_)) {
-        0
-    } else {
-        b.count(q)?
-    };
+    let count = b.count(q)?;
     Ok(Plan {
         request,
         source,

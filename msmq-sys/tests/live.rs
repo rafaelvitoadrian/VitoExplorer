@@ -58,6 +58,7 @@ impl Drop for Fixture {
 #[test]
 #[ignore = "requires Windows MSMQ"]
 fn live_peek_unicode_large_purge_missing() {
+    let _com = Apartment::enter().unwrap();
     let q = Fixture::new("body", false);
     q.check();
     let mut msg = Message {
@@ -85,6 +86,7 @@ fn live_peek_unicode_large_purge_missing() {
 #[test]
 #[ignore = "requires Windows MSMQ"]
 fn live_rollback_and_commit() {
+    let _com = Apartment::enter().unwrap();
     let a = Fixture::new("src", true);
     let b = Fixture::new("dst", true);
     a.check();
