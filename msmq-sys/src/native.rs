@@ -217,6 +217,15 @@ pub fn stats(host: &str, format: &str) -> Result<(u32, u32)> {
 pub fn private_queues(host: &str) -> Result<Vec<String>> {
     machine_list(host, PROPID_MGMT_MSMQ_PRIVATEQ)
 }
+pub fn management_transactional(host: &str, format: &str) -> Result<bool> {
+    let id = PROPID_MGMT_QUEUE_XACT;
+    let props = management(host, &format!("QUEUE={format}"), &[id])?;
+    match props.text(id)?.as_str() {
+        "YES" => Ok(true),
+        "NO" => Ok(false),
+        _ => Err(Error::Invalid("MSMQ did not verify the transaction mode")),
+    }
+}
 pub fn journal_stats(host: &str, format: &str) -> Result<(u32, u32)> {
     let ids = [
         PROPID_MGMT_QUEUE_JOURNAL_MESSAGE_COUNT,
@@ -566,6 +575,47 @@ pub fn peek(format: &str, h: &Header) -> Result<Message> {
         });
     }
     Err(Error::Invalid("Ukuran body atau extension berubah"))
+}
+pub fn move_to_subqueue(
+    source: &str,
+    destination: &str,
+    keys: &[Key],
+    transactional: bool,
+) -> Result<()> {
+    let operation = || -> Result<()> {
+        let source = Queue::open(source, MQ_RECEIVE_ACCESS)?;
+        let destination = Queue::open(destination, MQACCESS(MQ_MOVE_ACCESS as i32))?;
+        let tx = transactional.then(Transaction::begin).transpose()?;
+        for key in keys {
+            let mut id = [0; 20];
+            let mut props = Props::new([(PROPID_M_MSGID, bytes(&mut id))]);
+            lookup(&source, *key, MQ_LOOKUP_PEEK_CURRENT, &mut props, None)?;
+            if id != key.id {
+                return Err(Error::Invalid("Message identity changed"));
+            }
+        }
+        for (index, key) in keys.iter().enumerate() {
+            let result = unsafe {
+                MQMoveMessage(
+                    source.0,
+                    destination.0,
+                    key.lookup,
+                    tx.as_ref().and_then(|t| t.0.as_ref()),
+                )
+            };
+            if let Err(error) = result {
+                if tx.is_none() {
+                    return Err(Error::PartialMove(index, error.message()));
+                }
+                return Err(error.into());
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    };
+    operation()
 }
 pub fn remove(format: &str, key: Key, tx: Option<&Transaction>) -> Result<()> {
     let q = Queue::open(format, MQ_RECEIVE_ACCESS)?;

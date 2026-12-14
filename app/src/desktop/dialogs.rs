@@ -10,10 +10,93 @@ impl Session {
         let mut follow = None;
         let mut caption = "Continue";
         match dialog {
+            Dialog::RemoteQueue(q, mode) => {
+                ui.heading("Remote Queue Transaction Mode");
+                ui.label(&q.name);
+                ui.selectable_value(mode, None, "Read-only");
+                ui.selectable_value(mode, Some(false), "Nontransactional");
+                ui.selectable_value(mode, Some(true), "Transactional");
+                ui.label("Confirm the queue type with the server administrator. The setting lasts until this connection closes.");
+                caption = "Apply";
+            }
+            Dialog::Subqueue(name, moving) => {
+                ui.heading(if *moving {
+                    "Move to Subqueue"
+                } else {
+                    "Open Subqueue"
+                });
+                ui.text_edit_singleline(name);
+                ui.label("Subqueue of the current local queue");
+                proceed = mq::subqueue_name(name).is_ok();
+                caption = if *moving { "Review" } else { "Open" };
+            }
+            Dialog::Search(query) => {
+                ui.heading("Search Entire Queue");
+                ui.label("Search label, message ID, lookup ID and custom columns. Active column filters also apply.");
+                ui.add(
+                    egui::TextEdit::singleline(query)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(256),
+                );
+                ui.label("Up to 10,000 matches can be viewed. The scan continues counting until the end or cancellation.");
+                caption = "Search";
+            }
+            Dialog::SearchResults => {
+                ui.heading("Queue Search Results");
+                proceed = false;
+                if let Some(results) = &self.search {
+                    ui.label(format!(
+                        "{} matches in {} messages scanned · showing {}{}",
+                        results.matches,
+                        results.scanned,
+                        results.hits.len(),
+                        if results.cancelled {
+                            " · cancelled"
+                        } else {
+                            ""
+                        }
+                    ));
+                    let mut open = None;
+                    ScrollArea::vertical()
+                        .id_salt("search-results")
+                        .max_height(250.)
+                        .show_rows(ui, 22., results.hits.len(), |ui, range| {
+                            for i in range {
+                                let (position, h) = &results.hits[i];
+                                if ui
+                                    .button(format!(
+                                        "#{position}  {}  ·  {}",
+                                        h.label,
+                                        grid::human(h.size)
+                                    ))
+                                    .clicked()
+                                {
+                                    open = Some(h.clone());
+                                }
+                            }
+                        });
+                    if let Some(h) = open
+                        && let Some(q) = self.queue.clone()
+                    {
+                        self.dispatch(Job::SearchPreview(q, h, self.grid.compression));
+                        close = true;
+                    }
+                }
+                if let Some(p) = &self.search_preview {
+                    ui.separator();
+                    ui.strong(&p.msg.header.label);
+                    for (index, label) in [(1, "Text"), (4, "XML"), (5, "JSON"), (6, "Hex")] {
+                        ui.selectable_value(&mut self.view, index, label);
+                    }
+                    ScrollArea::both().max_height(180.).show(ui, |ui| {
+                        ui.monospace(&p.views[self.view].1);
+                    });
+                }
+            }
             Dialog::About => {
                 ui.heading(concat!("VitoExplorer VE ", env!("CARGO_PKG_VERSION")));
                 ui.label("Microsoft Message Queuing · Windows x64");
-                ui.label("Read-only is enabled on startup. Remote and system queues are read-only. All times are UTC.");
+                ui.label("Read-only is enabled on startup. Remote writes require an explicitly declared transaction mode. System queues preserve originals. All times are UTC.");
                 ui.label("Ctrl+click a queue for a new tab. Double-click a message to inspect it. Drag to move or hold Ctrl to copy.");
                 ui.hyperlink_to(
                     "Documentation",
@@ -313,7 +396,8 @@ impl Session {
                         }
                     });
                 editor(ui, label, body);
-                let replace = self.tx == Some(true) && self.destination == self.queue;
+                let replace =
+                    self.host == "." && self.tx == Some(true) && self.destination == self.queue;
                 ui.add_enabled(replace, egui::Checkbox::new(keep, "Keep original message"));
                 if !replace {
                     *keep = true;
@@ -428,7 +512,31 @@ impl Session {
             return;
         }
         match dialog {
-            Dialog::About | Dialog::Views => {}
+            Dialog::Search(query) => {
+                if let Some(q) = self.queue.clone() {
+                    self.searching = true;
+                    self.dispatch(Job::Search(q, self.grid.clone(), query));
+                }
+            }
+            Dialog::RemoteQueue(q, mode) => {
+                if let Some(mode) = mode {
+                    self.remote_modes.insert(q.format, mode);
+                } else {
+                    self.remote_modes.remove(&q.format);
+                }
+                self.protect();
+            }
+            Dialog::Subqueue(name, moving) => {
+                if moving {
+                    self.review(Action::Subqueue(name));
+                } else if let Some(mut queue) = self.queue.clone() {
+                    queue.name.push_str(&format!(";{name}"));
+                    queue.format.push_str(&format!(";{name}"));
+                    queue.read_only = true;
+                    self.open(Some(queue), None, true);
+                }
+            }
+            Dialog::About | Dialog::Views | Dialog::SearchResults => {}
             Dialog::Columns(v) => {
                 self.grid = v;
                 self.reset();

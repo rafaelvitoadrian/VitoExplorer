@@ -11,6 +11,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Moved {0} messages before a failure: {1}")]
+    PartialMove(usize, String),
     #[error("MSMQ: {0} ({1:#010x})")]
     Native(String, i32),
     #[error("{0}")]
@@ -96,6 +98,22 @@ pub fn path(host: &str, name: &str, private: bool) -> Result<String> {
         "{host}\\{}{name}",
         if private { "PRIVATE$\\" } else { "" }
     ))
+}
+pub fn subqueue_name(name: &str) -> Result<&str> {
+    if name.is_empty()
+        || name.len() > 32
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || ["JOURNAL", "DEADLETTER", "DEADXACT"]
+            .iter()
+            .any(|s| name.eq_ignore_ascii_case(s))
+    {
+        return Err(Error::Invalid(
+            "Use 1–32 letters, digits, underscores or hyphens for a subqueue",
+        ));
+    }
+    Ok(name)
 }
 #[cfg(test)]
 mod tests {

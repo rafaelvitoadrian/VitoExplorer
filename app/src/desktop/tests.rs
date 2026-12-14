@@ -10,6 +10,7 @@ fn session(ctx: &Context) -> Session {
         format: "PRIVATE=ui-only".into(),
         host: ".".into(),
         read_only: false,
+        remote_transactional: None,
     });
     s.rows = ["pesan 日本", "lain", "PESAN khusus"]
         .into_iter()

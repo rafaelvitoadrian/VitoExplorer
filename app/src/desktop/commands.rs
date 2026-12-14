@@ -59,7 +59,20 @@ impl Session {
             Bulk => self.can_write() && (sel || self.clipboard.as_ref().is_some_and(|t| !t.cut)),
             Paste => self.can_write() && self.clipboard.is_some(),
             Compose | Load | ImportCsv | ImportBody => self.can_write(),
-            Back => self.can_write() && self.tx == Some(true) && self.selected.len() == 1,
+            Delete => {
+                self.can_write()
+                    && sel
+                    && self
+                        .queue
+                        .as_ref()
+                        .is_some_and(|q| q.host == "." || q.remote_transactional == Some(false))
+            }
+            Back => {
+                self.can_write()
+                    && self.host == "."
+                    && self.tx == Some(true)
+                    && self.selected.len() == 1
+            }
             _ => sel && self.can_write(),
         }
     }
@@ -134,7 +147,7 @@ impl Session {
         }
     }
     pub fn new_queue(&mut self, private: bool) {
-        if !self.read_only {
+        if !self.read_only && self.host == "." {
             self.dialog = Some(Dialog::Create {
                 label: String::new(),
                 private,
@@ -158,11 +171,21 @@ impl Session {
             if item(ui, "Open in New Tab", "", true) {
                 self.open(Some(q.clone()), None, true)
             }
+            if q.host != "."
+                && !q.format.contains(';')
+                && item(ui, "Set Remote Transaction Mode…", "", !self.read_only)
+            {
+                self.dialog = Some(Dialog::RemoteQueue(q.clone(), q.remote_transactional));
+            }
             for (name, key, action) in [
                 ("Delete Queue…", "Del", Action::DeleteQueue),
                 ("Purge…", "Ctrl+G", Action::Purge),
             ] {
-                if item(ui, name, key, can) {
+                let enabled = can
+                    && (q.host == "."
+                        || matches!(action, Action::Purge)
+                            && q.remote_transactional == Some(false));
+                if item(ui, name, key, enabled) {
                     self.dispatch(Job::Review(Request {
                         queue: q.clone(),
                         selection: vec![],
@@ -215,6 +238,22 @@ impl Session {
     }
     pub fn message_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(210.);
+        if let Some(q) = &self.queue
+            && q.host == "."
+            && !q.format.contains(';')
+        {
+            if item(ui, "Open Subqueue…", "", true) {
+                self.dialog = Some(Dialog::Subqueue(String::new(), false));
+            }
+            if item(
+                ui,
+                "Move to Subqueue…",
+                "",
+                self.can_write() && !self.selected.is_empty(),
+            ) {
+                self.dialog = Some(Dialog::Subqueue(String::new(), true));
+            }
+        }
         if self.queue.as_ref().is_some_and(Queue::replay_source)
             && item(
                 ui,
@@ -290,6 +329,9 @@ impl Session {
                 ui.separator();
                 interval(ui, &mut self.grid.auto, &mut self.grid.seconds);
                 ui.separator();
+                if ui.button("Search Queue…").clicked() {
+                    self.dialog = Some(Dialog::Search(self.filter.clone()));
+                }
                 ui.label("Limit:");
                 let old = self.grid.limit;
                 egui::ComboBox::from_id_salt("limit")

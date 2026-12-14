@@ -231,3 +231,39 @@ fn live_inventory_and_journal_counters() {
         thread::sleep(Duration::from_millis(100));
     }
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn live_subqueue_move_keeps_message_id_and_rejects_stale_identity() {
+    let _com = Apartment::enter().unwrap();
+    for transactional in [false, true] {
+        let queue = Fixture::new("subqueue", transactional);
+        queue.check();
+        let tx = transactional.then(Transaction::begin).transpose().unwrap();
+        let msg = Message {
+            body: b"VE subqueue fixture".to_vec(),
+            ..Default::default()
+        };
+        let id = send(&queue.format, &msg, tx.as_ref()).unwrap();
+        if let Some(tx) = tx {
+            tx.commit().unwrap();
+        }
+        let key = queue.rows(1)[0].key;
+        let destination = format!("{};ve_staging", queue.format);
+        let mut stale = key;
+        stale.id[0] ^= 255;
+        assert!(
+            move_to_subqueue(&queue.format, &destination, &[key, stale], transactional).is_err()
+        );
+        assert_eq!(queue.rows(1)[0].key, key);
+        move_to_subqueue(&queue.format, &destination, &[key], transactional).unwrap();
+        queue.rows(0);
+        let row = Cursor::open(&destination)
+            .unwrap()
+            .page(1)
+            .unwrap()
+            .remove(0);
+        assert_eq!(row.key.id, id);
+        assert_eq!(peek(&destination, &row).unwrap().body, msg.body);
+    }
+}

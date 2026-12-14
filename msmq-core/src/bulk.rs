@@ -14,7 +14,7 @@ impl Progress {
     pub fn sent(&self) -> usize {
         self.sent.load(Ordering::Acquire)
     }
-    fn cancelled(&self) -> bool {
+    pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }
 }

@@ -105,6 +105,10 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    RemoteQueue(Queue, Option<bool>),
+    Subqueue(String, bool),
+    Search(String),
+    SearchResults,
     About,
     RemoveView(String),
     Columns(View),
@@ -154,6 +158,10 @@ struct SelectionOrder {
     rows: Vec<usize>,
 }
 struct Session {
+    remote_modes: BTreeMap<String, bool>,
+    search: Option<SearchResults>,
+    search_preview: Option<Box<Preview>>,
+    searching: bool,
     order: std::cell::RefCell<Option<SelectionOrder>>,
     clipboard: Option<Transfer>,
     worker: Worker,
@@ -204,6 +212,10 @@ impl Session {
     fn new(ctx: &egui::Context, host: String, connect: bool) -> Self {
         let mut s = Self {
             order: Default::default(),
+            remote_modes: BTreeMap::new(),
+            search: None,
+            search_preview: None,
+            searching: false,
             clipboard: None,
             worker: Worker::new(ctx.clone()),
             host,
@@ -263,7 +275,11 @@ impl Session {
     }
     fn refresh(&mut self) {
         self.last_refresh = Instant::now();
-        self.dispatch(Job::Refresh(self.host.clone(), self.read_only))
+        self.dispatch(Job::Refresh(
+            self.host.clone(),
+            self.read_only,
+            self.remote_modes.clone(),
+        ))
     }
     fn reset(&mut self) {
         self.selected.clear();
@@ -291,7 +307,17 @@ impl Session {
             if self.dialog.is_none() {
                 self.bulk = false;
             }
+            self.searching = false;
             match reply {
+                Ok(Update::Search(results)) => {
+                    self.search = Some(results);
+                    self.search_preview = None;
+                    self.dialog = Some(Dialog::SearchResults);
+                }
+                Ok(Update::SearchPreview(preview)) => {
+                    self.search_preview = Some(preview);
+                    self.dialog = Some(Dialog::SearchResults);
+                }
                 Err(e) => {
                     self.edit_after = false;
                     self.status = e;

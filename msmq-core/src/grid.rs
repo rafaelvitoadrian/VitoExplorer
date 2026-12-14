@@ -207,6 +207,28 @@ impl View {
             self.custom.get(c - CUSTOM).map_or("?", |v| v.0.as_str())
         }
     }
+    pub fn includes(&self, h: &Header, index: usize, extras: &[String], query: &str) -> bool {
+        if !query.is_empty()
+            && ![1, 5, 6]
+                .into_iter()
+                .any(|c| matches(&cell(h, index, c, extras), query, None))
+            && !extras.iter().any(|v| matches(v, query, None))
+        {
+            return false;
+        }
+        let mut rules = self
+            .filters
+            .iter()
+            .filter(|(_, p)| !p.is_empty())
+            .map(|(&c, p)| matches(&cell(h, index, c, extras), p, number(h, index, c)))
+            .peekable();
+        rules.peek().is_none()
+            || if self.any {
+                rules.any(|r| r)
+            } else {
+                rules.all(|r| r)
+            }
+    }
     pub fn indices(
         &self,
         rows: &[Header],
@@ -219,31 +241,7 @@ impl View {
         let mut indices: Vec<usize> = rows
             .iter()
             .enumerate()
-            .filter_map(|(i, h)| {
-                if !query.is_empty()
-                    && ![1, 5, 6]
-                        .into_iter()
-                        .any(|c| matches(&cell(h, base + i, c, extra(i)), query, None))
-                    && !extra(i).iter().any(|v| matches(v, query, None))
-                {
-                    return None;
-                }
-                let mut rules = self
-                    .filters
-                    .iter()
-                    .filter(|(_, p)| !p.is_empty())
-                    .map(|(&c, p)| {
-                        matches(&cell(h, base + i, c, extra(i)), p, number(h, base + i, c))
-                    })
-                    .peekable();
-                (rules.peek().is_none()
-                    || if self.any {
-                        rules.any(|r| r)
-                    } else {
-                        rules.all(|r| r)
-                    })
-                .then_some(i)
-            })
+            .filter_map(|(i, h)| self.includes(h, base + i, extra(i), query).then_some(i))
             .collect();
         if let Some((c, desc)) = self.sort {
             if rows.first().and_then(|h| number(h, 0, c)).is_some() {

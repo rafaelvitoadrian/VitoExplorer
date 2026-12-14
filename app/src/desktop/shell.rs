@@ -318,7 +318,7 @@ impl Session {
             ui.separator();
             if ui
                 .add_enabled(
-                    self.host == "." && !self.busy && self.dialog.is_none(),
+                    !self.busy && self.dialog.is_none(),
                     egui::Checkbox::new(&mut self.read_only, "Read-only"),
                 )
                 .changed()
@@ -327,6 +327,12 @@ impl Session {
             }
             if self.busy {
                 ui.spinner();
+                if self.searching {
+                    ui.label("Scanning queue (peek)");
+                    if ui.button("Cancel scan").clicked() {
+                        self.worker.progress.cancel();
+                    }
+                }
                 if self.bulk {
                     ui.label(format!("Sent {}", self.worker.progress.sent()));
                     if ui.button("Stop").clicked() {
@@ -535,6 +541,7 @@ impl Session {
                         self.open(Some(q), None, false)
                     }
                 } else if q.writable().is_ok()
+                    && (q.host == "." || !key(Key::Delete))
                     && !self.read_only
                     && (key(Key::Delete) || key(Key::G) && ui.input(|i| i.modifiers.ctrl))
                 {

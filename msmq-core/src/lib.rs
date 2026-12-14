@@ -28,6 +28,7 @@ pub struct Queue {
     pub name: String,
     pub format: String,
     pub read_only: bool,
+    pub remote_transactional: Option<bool>,
 }
 impl Queue {
     pub fn replay_source(&self) -> bool {
@@ -42,10 +43,23 @@ impl Queue {
         if self.read_only {
             return Err(Error::Refused("Koneksi read-only"));
         }
-        if self.host != "."
-            || self.format.contains(';')
-            || self.format.to_ascii_uppercase().starts_with("DIRECT=")
-        {
+        if self.host != "." {
+            let expected = format!("DIRECT=OS:{}", self.name);
+            if self.remote_transactional.is_some()
+                && self.format.eq_ignore_ascii_case(&expected)
+                && self
+                    .name
+                    .split_once('\\')
+                    .is_some_and(|(host, _)| host.eq_ignore_ascii_case(&self.host))
+                && !self.format.contains(';')
+            {
+                return Ok(());
+            }
+            return Err(Error::Refused(
+                "Declare the remote queue transaction mode before writing",
+            ));
+        }
+        if self.format.contains(';') || self.format.to_ascii_uppercase().starts_with("DIRECT=") {
             return Err(Error::Refused(
                 "Perubahan memerlukan queue aplikasi lokal dengan identitas terverifikasi",
             ));
@@ -56,6 +70,7 @@ impl Queue {
 #[derive(Clone, Debug)]
 pub enum Action {
     Restore(Vec<Message>),
+    Subqueue(String),
     Replay(Queue),
     Permissions {
         before: String,
@@ -108,6 +123,9 @@ impl Plan {
             Action::Purge => format!("Purge seluruh {} pesan", self.count),
             Action::DeleteQueue => format!("Hapus queue beserta {} pesan", self.count),
             Action::Configure(s) => format!("Ubah properti dari {:?} ke {s:?}", self.source),
+            Action::Subqueue(name) => {
+                format!("Move {n} messages to subqueue {name}. MSMQ preserves their message IDs.")
+            }
             Action::Replay(origin) => format!(
                 "Kirim ulang {n} pesan dari {}. Pesan asli tetap ada.",
                 origin.name
@@ -143,6 +161,10 @@ impl Plan {
                 "\nNontransactional: salinan diverifikasi sebelum hapus. Duplikat mungkin terjadi.",
             )
         }
+        if r.queue.host != "." || matches!(&r.action,Action::Move(q)|Action::Copy(q) if q.host!=".")
+        {
+            description.push_str("\nMSMQ may accept a remote send into an outgoing queue before it reaches the destination.");
+        }
         if matches!(r.action, Action::DeleteQueue | Action::Purge) {
             description.push_str("\nPesan yang tiba selama operasi juga dapat terhapus.")
         }
@@ -163,11 +185,37 @@ pub trait Backend {
     fn verify_copy(&self, q: &Queue, id: [u8; 20], m: &Message) -> mq::Result<()>;
     fn purge(&self, q: &Queue) -> mq::Result<()>;
     fn delete(&self, q: &Queue) -> mq::Result<()>;
+    fn subqueue_move(
+        &self,
+        _q: &Queue,
+        _name: &str,
+        _headers: &[Header],
+        _transactional: bool,
+    ) -> mq::Result<()> {
+        Err(mq::Error::Invalid("Subqueue move unavailable"))
+    }
     fn configure(&self, q: &Queue, s: &Settings) -> mq::Result<()>;
 }
 pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
     let q = &request.queue;
     q.writable()?;
+    if q.host != "." {
+        match &request.action {
+            Action::DeleteQueue
+            | Action::Configure(_)
+            | Action::Permissions { .. }
+            | Action::Replace(_)
+            | Action::Subqueue(_) => {
+                return Err(Error::Refused("This operation requires a local queue"));
+            }
+            Action::Delete | Action::Purge if q.remote_transactional != Some(false) => {
+                return Err(Error::Refused(
+                    "Remote destructive receives require a nontransactional queue",
+                ));
+            }
+            _ => {}
+        }
+    }
     let source = b.settings(q)?;
     let target = match &request.action {
         Action::Bulk {
@@ -186,6 +234,15 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
                 .as_ref()
                 .map(|source| b.settings(source))
                 .transpose()?
+        }
+        Action::Subqueue(name) => {
+            mq::subqueue_name(name)?;
+            if q.host != "." {
+                return Err(Error::Refused(
+                    "Subqueue move requires a local parent queue",
+                ));
+            }
+            None
         }
         Action::Replay(origin) if !origin.replay_source() => {
             return Err(Error::Refused("Pilih journal atau dead-letter lokal"));
@@ -209,9 +266,12 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
             }
             let info = b.settings(dest)?;
             if matches!(request.action, Action::Move(_))
-                && info.transactional != source.transactional
+                && (info.transactional != source.transactional
+                    || ((q.host != "." || dest.host != ".") && source.transactional))
             {
-                return Err(Error::Refused("Tipe transaksi berbeda"));
+                return Err(Error::Refused(
+                    "Move requires matching transaction types and transactional move requires local queues",
+                ));
             }
             Some(info)
         }
@@ -235,7 +295,12 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
     };
     if matches!(
         request.action,
-        Action::Move(_) | Action::Copy(_) | Action::Delete | Action::Replace(_) | Action::Replay(_)
+        Action::Move(_)
+            | Action::Copy(_)
+            | Action::Delete
+            | Action::Replace(_)
+            | Action::Replay(_)
+            | Action::Subqueue(_)
     ) {
         let mut unique = HashSet::new();
         if request.selection.is_empty()
@@ -293,6 +358,9 @@ pub fn execute_with_progress<B: Backend>(
                 *delay,
                 progress,
             );
+        }
+        Action::Subqueue(name) => {
+            return Ok(b.subqueue_move(q, name, &r.selection, current.source.transactional)?);
         }
         Action::Permissions { after, .. } => return Ok(b.set_permissions(q, after)?),
         Action::Purge => return Ok(b.purge(q)?),
@@ -387,6 +455,19 @@ impl Backend for Windows {
         tx.commit()
     }
     fn settings(&self, q: &Queue) -> mq::Result<Settings> {
+        if q.host != "."
+            && let Some(transactional) = q.remote_transactional
+        {
+            if mq::management_transactional(&q.host, &q.format)? != transactional {
+                return Err(mq::Error::Invalid(
+                    "Declared remote transaction mode differs from MSMQ",
+                ));
+            }
+            return Ok(Settings {
+                transactional,
+                ..Default::default()
+            });
+        }
         if !mq::format_name(&q.name)?.eq_ignore_ascii_case(&q.format) {
             return Err(mq::Error::Invalid("Identitas queue berubah"));
         }
@@ -433,6 +514,17 @@ impl Backend for Windows {
     }
     fn delete(&self, q: &Queue) -> mq::Result<()> {
         mq::delete(&q.format)
+    }
+    fn subqueue_move(
+        &self,
+        q: &Queue,
+        name: &str,
+        headers: &[Header],
+        transactional: bool,
+    ) -> mq::Result<()> {
+        let target = format!("{};{}", q.format, mq::subqueue_name(name)?);
+        let keys = headers.iter().map(|h| h.key).collect::<Vec<_>>();
+        mq::move_to_subqueue(&q.format, &target, &keys, transactional)
     }
     fn configure(&self, q: &Queue, s: &Settings) -> mq::Result<()> {
         mq::configure(&q.format, s)

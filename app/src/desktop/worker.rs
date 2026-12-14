@@ -18,8 +18,10 @@ pub struct Entry {
     pub error: String,
 }
 pub enum Job {
-    Refresh(String, bool),
+    Refresh(String, bool, BTreeMap<String, bool>),
     Page(Queue, usize, View),
+    Search(Queue, View, String),
+    SearchPreview(Queue, Header, Compression),
     Preview(Queue, Header, Compression),
     SubmitText(Request, Compression),
     Review(Request),
@@ -34,7 +36,15 @@ pub enum Job {
     WriteViews(String, Library),
     NewWindow,
 }
+pub struct SearchResults {
+    pub hits: Vec<(usize, Header)>,
+    pub scanned: usize,
+    pub matches: usize,
+    pub cancelled: bool,
+}
 pub enum Update {
+    Search(SearchResults),
+    SearchPreview(Box<Preview>),
     Tree(Vec<Entry>, String),
     Rows(Vec<Header>, usize, Vec<Vec<String>>, Option<bool>),
     Preview(Box<Preview>),
@@ -135,7 +145,9 @@ impl Pages {
             }
         }
         self.cursor = Some((q.format.clone(), offset + rows.len(), cursor));
-        let transactional = if q.host == "." && !q.format.contains(';') {
+        let transactional = if q.host != "." {
+            q.remote_transactional
+        } else if q.host == "." && !q.format.contains(';') {
             mq::settings(&q.format).ok().map(|s| s.transactional)
         } else {
             None
@@ -170,6 +182,60 @@ impl Pages {
         }
         Ok(Update::Rows(rows, index, values, transactional))
     }
+}
+fn search(
+    q: &Queue,
+    view: &View,
+    query: &str,
+    progress: &Progress,
+) -> msmq_core::Result<SearchResults> {
+    view.validate()?;
+    let columns = view
+        .custom
+        .iter()
+        .map(|(_, expr)| msmq_core::column::Column::parse(expr))
+        .collect::<msmq_core::Result<Vec<_>>>()?;
+    let mut cursor = mq::Cursor::open(&q.format)?;
+    let mut results = SearchResults {
+        hits: vec![],
+        scanned: 0,
+        matches: 0,
+        cancelled: false,
+    };
+    'scan: loop {
+        if progress.cancelled() {
+            break;
+        }
+        let page = cursor.page(500)?;
+        let end = page.len() < 500;
+        for header in page {
+            if progress.cancelled() {
+                break 'scan;
+            }
+            let values = if !columns.is_empty() && header.size <= 65536 {
+                let message = Windows.read(q, &header)?;
+                let body = view.compression.decode(&message.body)?;
+                columns
+                    .iter()
+                    .map(|column| column.extract(&body).unwrap_or_default())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if view.includes(&header, results.scanned, &values, query) {
+                results.matches += 1;
+                if results.hits.len() < 10_000 {
+                    results.hits.push((results.scanned + 1, header));
+                }
+            }
+            results.scanned += 1;
+        }
+        if end {
+            break;
+        }
+    }
+    results.cancelled = progress.cancelled();
+    Ok(results)
 }
 fn view_path(host: &str) -> msmq_core::Result<std::path::PathBuf> {
     let dir = std::env::var_os("LOCALAPPDATA")
@@ -357,7 +423,11 @@ fn process(
                 },
             )?))
         }
-        Job::Refresh(host, read_only) => tree(host, read_only),
+        Job::Refresh(host, read_only, modes) => tree(host, read_only, &modes),
+        Job::Search(q, view, query) => Update::Search(search(&q, &view, &query, progress)?),
+        Job::SearchPreview(q, h, mode) => {
+            Update::SearchPreview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
+        }
         Job::Page(q, index, view) => pages.load(q, index, view)?,
         Job::Preview(q, h, mode) => {
             Update::Preview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
@@ -392,7 +462,7 @@ fn process(
         Job::Properties(q) => Update::Properties(b.settings(&q)?),
     })
 }
-fn tree(host: String, read_only: bool) -> Update {
+fn tree(host: String, read_only: bool, modes: &BTreeMap<String, bool>) -> Update {
     let local = host == ".";
     let machine = if local {
         std::env::var("COMPUTERNAME").unwrap_or_default()
@@ -416,8 +486,10 @@ fn tree(host: String, read_only: bool) -> Update {
             queue: Queue {
                 host: host.clone(),
                 name,
+                remote_transactional: modes.get(&format).copied(),
                 format,
-                read_only: read_only || !local || group == "Outgoing",
+                read_only: read_only
+                    || !matches!(group, "Private" | "Public" | "Journal" | "System"),
             },
             stats,
             error,
@@ -440,6 +512,12 @@ fn tree(host: String, read_only: bool) -> Update {
             Ok(mut paths) => {
                 paths.sort();
                 for name in paths {
+                    let name = if !local {
+                        name.split_once('\\')
+                            .map_or(name.clone(), |(_, suffix)| format!("{host}\\{suffix}"))
+                    } else {
+                        name
+                    };
                     let direct = format!("DIRECT=OS:{name}");
                     let format = if local {
                         mq::format_name(&name).unwrap_or_else(|_| direct.clone())

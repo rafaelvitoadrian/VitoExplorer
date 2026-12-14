@@ -91,6 +91,7 @@ fn setup() -> (Mock, Request) {
         name: name.into(),
         format: name.into(),
         read_only: false,
+        remote_transactional: None,
     };
     (
         b,
