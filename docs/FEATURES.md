@@ -241,6 +241,7 @@ Tujuh skenario mouse tambahan dijalankan di luar suite CI, memakai input egui pa
 - **Remote** dimulai read-only. Dalam mode tulis, nyatakan tipe queue agar MSMQ memverifikasinya melalui API manajemen. Hapus pesan dan purge remote memerlukan queue nontransactional. Move lintas host nontransactional mempertahankan sumber bila salinan belum terverifikasi. Create, penghapusan queue, konfigurasi properti dan receive transaksional jarak jauh memerlukan queue lokal.
 - **Schema Set** mengekspor definisi queue lokal. Impor menampilkan perubahan, queue baru, definisi sama, dan kesalahan. Hanya baris terpilih dijalankan. Perubahan lintas queue berjalan berurutan dan bisa selesai sebagian.
 - **Folder, proyek, dan beban** meliputi folder dengan filter path, impor/ekspor daftar komputer, serta pembagian pesan terpilih secara bergilir ke queue lokal. Untuk queue transactional, seluruh pembagian memakai satu transaksi.
+- **Migrasi CSV** menerima dua kolom Label dan Body dalam UTF-8. Skema biner VE tetap menerima body dan extension heksadesimal.
 - **WCF** mendukung pratinjau read-only untuk subset MS-NBFX mandiri. Framing WCF, dictionary dan array belum didukung. Lihat [MS-NBFX](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-nbfx/).
 - **Cakupan tersisa** mencakup AD dan remote antarmesin nyata, impor langsung arsip .mq Cogin, drag keluar antarjendela, penemuan otomatis subqueue, perpindahan dari subqueue ke induk, dan verifikasi seluruh alur di desktop. Proyek VE menggunakan format sendiri.
 

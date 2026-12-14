@@ -80,8 +80,39 @@ pub fn import(path: &Path) -> Result<Vec<Message>> {
 }
 fn parse(bytes: &[u8]) -> Result<Vec<Message>> {
     let mut r = csv::Reader::from_reader(bytes);
-    if !r.headers().map_err(|_| invalid())?.iter().eq(COLUMNS) {
+    let header = r.headers().map_err(|_| invalid())?;
+    let label_first = header.iter().eq(["Label", "Body"]);
+    let body_first = header.iter().eq(["Body", "Label"]);
+    if !label_first && !body_first && !header.iter().eq(COLUMNS) {
         return Err(invalid());
+    }
+    if label_first || body_first {
+        let (label, body) = if label_first { (0, 1) } else { (1, 0) };
+        let mut messages = Vec::new();
+        let mut total = 0;
+        for record in r.records() {
+            let row = record.map_err(|_| invalid())?;
+            total += row[body].len();
+            if messages.len() >= 1000 || total > MAX_PAYLOAD {
+                return Err(invalid());
+            }
+            let message = Message {
+                header: crate::Header {
+                    label: row[label].into(),
+                    priority: 3,
+                    delivery: 1,
+                    ..Default::default()
+                },
+                body: row[body].as_bytes().to_vec(),
+                ..Default::default()
+            };
+            message.validate()?;
+            messages.push(message);
+        }
+        if messages.is_empty() {
+            return Err(invalid());
+        }
+        return Ok(messages);
     }
     let mut result = vec![];
     let mut total = 0;
@@ -131,6 +162,13 @@ pub fn queues(rows: &[(String, Option<(u32, u32)>)]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imports_explicit_text_csv_without_reinterpreting_bytes() {
+        let rows = parse("Label,Body\r\nTag,\"satu, 日本\r\ndua\"\r\n".as_bytes()).unwrap();
+        assert_eq!(rows[0].header.label, "Tag");
+        assert_eq!(rows[0].body, "satu, 日本\r\ndua".as_bytes());
+        assert!(parse(b"Label,Body,Unknown\na,b,c").is_err());
+    }
     #[test]
     fn binary_csv_roundtrip() {
         let mut m = Message {
