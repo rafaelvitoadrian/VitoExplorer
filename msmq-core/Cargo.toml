@@ -14,3 +14,5 @@ sxd-document = "0.3"
 sxd-xpath = "0.4"
 sha2 = "0.10"
 quick-xml = "0.38"
+csv = "1.3"
+chrono = {version="0.4", default-features=false, features=["std"]}

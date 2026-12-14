@@ -190,6 +190,10 @@ f5e4c9bfb8551f32215d35028202651ce3fa125db2352d0459ce2acab911a7ab
 
 Pembungkus installer Inno Setup berupa PE32. Program yang dikemas berasal dari `target/x86_64-pc-windows-msvc/release/vito-explorer.exe`. Aktifkan MSMQ sebelum memasang. Installer belum ditandatangani dengan sertifikat penerbit.
 
+## Pengembangan 0.2.0
+
+Tahap data — 21 tes msmq-core dan Clippy lulus di Linux. Mencakup filter kolom dengan % dan angka, AND/OR, urut tanpa perubahan indeks sumber, validasi view dan CSV biner. Skema CSV VE menggunakan BodyHex dan ExtensionHex. Kompatibilitas dengan CSV Cogin **BELUM TERVERIFIKASI**.
+
 ## Checklist fase
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.

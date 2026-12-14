@@ -2,6 +2,8 @@
 pub mod archive;
 pub mod bulk;
 pub mod column;
+pub mod exchange;
+pub mod grid;
 pub mod preview;
 use msmq_sys as mq;
 pub use msmq_sys::{Header, Key, Message, Settings};
