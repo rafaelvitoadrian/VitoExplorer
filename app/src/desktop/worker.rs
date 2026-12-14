@@ -2,36 +2,47 @@ use super::*;
 use msmq_core::{Backend, Windows};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-pub const PAGE: usize = 500;
+use msmq_core::{exchange, grid::View};
+#[derive(Clone, Copy)]
+pub enum Format {
+    Archive,
+    Csv,
+    Bodies,
+}
+
 #[derive(Clone)]
 pub struct Entry {
     pub group: &'static str,
     pub queue: Queue,
-    pub stats: String,
+    pub stats: Option<(u32, u32)>,
+    pub error: String,
 }
 pub enum Job {
     Refresh(String, bool),
-    Page(Queue, usize),
+    Page(Queue, usize, View),
     Preview(Queue, Header),
     Review(Request),
     Apply(Plan),
     Create(String, bool),
     Properties(Queue),
     Acl(Queue),
-    Export(Queue, Vec<Header>),
-    Import(Queue),
-    Calculate(Queue, Vec<Header>, String),
+    Export(Queue, Vec<Header>, Format),
+    ExportQueues(Vec<Entry>),
+    Import(Queue, Format, Option<Vec<std::path::PathBuf>>),
+    ReadViews(String),
+    WriteViews(String, Library),
+    NewWindow,
 }
 pub enum Update {
     Tree(Vec<Entry>, String),
-    Rows(Vec<Header>, usize),
+    Rows(Vec<Header>, usize, Vec<Vec<String>>, Option<bool>),
     Preview(Box<Preview>),
     Review(Box<Plan>),
     Changed(String),
     Properties(Settings),
     Acl(String),
     Notice(String),
-    Values(Vec<String>),
+    Views(Library),
 }
 type Reply = Result<Update, String>;
 use msmq_core::bulk::Progress;
@@ -93,24 +104,84 @@ struct Pages {
     cursor: Option<(String, usize, mq::Cursor)>,
 }
 impl Pages {
-    fn load(&mut self, q: Queue, index: usize) -> mq::Result<Update> {
+    fn load(&mut self, q: Queue, index: usize, view: View) -> msmq_core::Result<Update> {
+        view.validate()?;
+        let take = view.limit;
+        let offset = index * take;
         let (mut position, mut cursor) = match self.cursor.take() {
-            Some((format, next, cursor)) if format == q.format && next == index && index != 0 => {
+            Some((format, next, cursor)) if format == q.format && next == offset && offset != 0 => {
                 (next, cursor)
             }
             _ => (0, mq::Cursor::open(&q.format)?),
         };
-        while position < index {
-            if cursor.page(PAGE)?.len() < PAGE {
-                return Err(mq::Error::Invalid(
-                    "Queue berubah. Muat ulang halaman pertama.",
+        while position < offset {
+            let n = (offset - position).min(1000);
+            if cursor.page(n)?.len() != n {
+                return Err(msmq_core::Error::Refused(
+                    "Queue changed. Refresh the first page.",
                 ));
             }
-            position += 1;
+            position += n;
         }
-        let rows = cursor.page(PAGE)?;
-        self.cursor = Some((q.format, index + 1, cursor));
-        Ok(Update::Rows(rows, index))
+        let mut rows = Vec::with_capacity(take);
+        while rows.len() < take {
+            let n = (take - rows.len()).min(1000);
+            let part = cursor.page(n)?;
+            let done = part.len() < n;
+            rows.extend(part);
+            if done {
+                break;
+            }
+        }
+        self.cursor = Some((q.format.clone(), offset + rows.len(), cursor));
+        let transactional = if q.host == "." && !q.format.contains(';') {
+            mq::settings(&q.format).ok().map(|s| s.transactional)
+        } else {
+            None
+        };
+        let mut values = Vec::new();
+        if !view.custom.is_empty() {
+            let queries = view
+                .custom
+                .iter()
+                .map(|(_, expr)| msmq_core::column::Column::parse(expr))
+                .collect::<msmq_core::Result<Vec<_>>>()?;
+            for h in &rows {
+                let msg = if h.size <= 65536 {
+                    Windows.read(&q, h).ok()
+                } else {
+                    None
+                };
+                values.push(
+                    queries
+                        .iter()
+                        .map(|c| {
+                            msg.as_ref()
+                                .and_then(|m| c.extract(&m.body))
+                                .unwrap_or_default()
+                        })
+                        .collect(),
+                );
+            }
+        }
+        Ok(Update::Rows(rows, index, values, transactional))
+    }
+}
+fn view_path(host: &str) -> msmq_core::Result<std::path::PathBuf> {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .ok_or(msmq_core::Error::Refused("LOCALAPPDATA unavailable"))?;
+    let dir = std::path::PathBuf::from(dir).join("VitoExplorer");
+    std::fs::create_dir_all(&dir)
+        .map_err(|_| msmq_core::Error::Refused("Cannot create settings folder"))?;
+    mq::path(host, "check", true)?;
+    Ok(dir.join(format!("views-{host}.json")))
+}
+fn dialog(format: Format) -> rfd::FileDialog {
+    let f = rfd::FileDialog::new();
+    match format {
+        Format::Archive => f.add_filter("VitoExplorer archive", &["ve"]),
+        Format::Csv => f.add_filter("CSV", &["csv"]),
+        Format::Bodies => f,
     }
 }
 fn process(
@@ -120,42 +191,158 @@ fn process(
     read_only: bool,
 ) -> msmq_core::Result<Update> {
     let b = Windows;
-    use msmq_core::{Error, archive, archive::Data, column::Column};
-    let file = || rfd::FileDialog::new().add_filter("Arsip VE", &["ve"]);
+    use msmq_core::{Error, archive, archive::Data};
+
     Ok(match job {
         Job::Acl(q) => Update::Acl(b.permissions(&q)?),
-        Job::Export(q, headers) => {
-            let Some(path) = file().save_file() else {
-                return Ok(Update::Notice("Dibatalkan".into()));
-            };
-            let data = if headers.is_empty() {
-                Data::Queue {
-                    settings: b.settings(&q)?,
-                    path: q.name,
-                }
-            } else {
-                let mut messages = Vec::new();
-                let mut total = 0;
-                for h in headers {
-                    let m = b.read(&q, &h)?;
-                    total += m.body.len() + m.extension.len();
-                    if total > archive::MAX_PAYLOAD {
-                        return Err(Error::Refused("Ekspor maksimal 12 MiB data per file"));
-                    }
-                    messages.push(m);
-                }
-                Data::Messages(messages)
-            };
-            archive::save(&path, &data)?;
-            Update::Notice(format!("Tersimpan {}", path.display()))
+        Job::NewWindow => {
+            std::env::current_exe()
+                .and_then(|path| std::process::Command::new(path).spawn())
+                .map_err(|_| Error::Refused("Could not open window"))?;
+            Update::Notice("Opened new window".into())
         }
-        Job::Import(q) => {
-            let Some(path) = file().pick_file() else {
-                return Ok(Update::Notice("Dibatalkan".into()));
+        Job::ReadViews(host) => {
+            let path = view_path(&host)?;
+            let db: Library = if path.exists() {
+                serde_json::from_slice(&exchange::read(&path, 2 * 1024 * 1024)?)
+                    .map_err(|_| Error::Refused("Invalid saved views"))?
+            } else {
+                Library::default()
             };
-            let action = match archive::load(&path)? {
-                Data::Messages(items) => Action::Restore(items),
-                Data::Queue { settings, .. } => Action::Configure(settings),
+            db.validate()?;
+            Update::Views(db)
+        }
+        Job::WriteViews(host, db) => {
+            db.validate()?;
+            let path = view_path(&host)?;
+            let bytes = serde_json::to_vec_pretty(&db)
+                .map_err(|_| Error::Refused("Cannot serialize views"))?;
+            if bytes.len() > 2 * 1024 * 1024 {
+                return Err(Error::Refused("Views exceed 2 MiB"));
+            }
+            let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+            std::fs::write(&temp, bytes)
+                .and_then(|_| std::fs::rename(temp, path))
+                .map_err(|_| Error::Refused("Could not save views"))?;
+            Update::Views(db)
+        }
+        Job::ExportQueues(entries) => {
+            let Some(path) = dialog(Format::Csv).save_file() else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            let rows = entries
+                .into_iter()
+                .map(|e| (e.queue.name, e.stats))
+                .collect::<Vec<_>>();
+            exchange::write(&path, &exchange::queues(&rows)?)?;
+            Update::Notice(format!("Saved {}", path.display()))
+        }
+        Job::Export(q, headers, format) => {
+            if headers.len() > 1000 {
+                return Err(Error::Refused("Select up to 1,000 messages per export"));
+            }
+            let many = matches!(format, Format::Bodies) && headers.len() > 1;
+            let Some(path) = (if many {
+                dialog(format).pick_folder()
+            } else {
+                dialog(format).save_file()
+            }) else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            let mut messages = Vec::new();
+            let mut total = 0;
+            for h in headers {
+                let m = b.read(&q, &h)?;
+                total += m.body.len() + m.extension.len();
+                if total > archive::MAX_PAYLOAD {
+                    return Err(Error::Refused("Export limit is 12 MiB per batch"));
+                }
+                messages.push(m);
+            }
+            match format {
+                Format::Archive => {
+                    let data = if messages.is_empty() {
+                        Data::Queue {
+                            settings: b.settings(&q)?,
+                            path: q.name,
+                        }
+                    } else {
+                        Data::Messages(messages)
+                    };
+                    archive::save(&path, &data)?;
+                }
+                Format::Csv => exchange::write(&path, &exchange::export(&messages)?)?,
+                Format::Bodies => {
+                    for (done, m) in messages.iter().enumerate() {
+                        let dest = if many {
+                            path.join(format!("message-{}.bin", m.header.key.lookup))
+                        } else {
+                            path.clone()
+                        };
+                        exchange::write(&dest, &m.body).map_err(|e| Error::Partial {
+                            done,
+                            reason: e.to_string(),
+                        })?;
+                    }
+                }
+            }
+            Update::Notice(format!("Saved {}", path.display()))
+        }
+        Job::Import(q, format, provided) => {
+            if read_only {
+                return Err(Error::Refused("Read-only connection"));
+            }
+            q.writable()?;
+            let action = match format {
+                Format::Bodies => {
+                    let Some(paths) = provided.or_else(|| dialog(format).pick_files()) else {
+                        return Ok(Update::Notice("Cancelled".into()));
+                    };
+                    if paths.len() > 1000 {
+                        return Err(Error::Refused("Maximum 1,000 files"));
+                    }
+                    let mut messages = Vec::new();
+                    let mut total = 0;
+                    for path in paths {
+                        let body = exchange::read(&path, 4 * 1024 * 1024)?;
+                        total += body.len();
+                        if total > archive::MAX_PAYLOAD {
+                            return Err(Error::Refused("Import limit is 12 MiB"));
+                        }
+                        let label = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        messages.push(Message {
+                            header: Header {
+                                label,
+                                priority: 3,
+                                delivery: 1,
+                                ..Default::default()
+                            },
+                            body,
+                            ..Default::default()
+                        });
+                    }
+                    Action::Restore(messages)
+                }
+                Format::Csv | Format::Archive => {
+                    let Some(path) = provided
+                        .and_then(|mut paths| paths.pop())
+                        .or_else(|| dialog(format).pick_file())
+                    else {
+                        return Ok(Update::Notice("Cancelled".into()));
+                    };
+                    if matches!(format, Format::Csv) {
+                        Action::Restore(exchange::import(&path)?)
+                    } else {
+                        match archive::load(&path)? {
+                            Data::Messages(items) => Action::Restore(items),
+                            Data::Queue { settings, .. } => Action::Configure(settings),
+                        }
+                    }
+                }
             };
             Update::Review(Box::new(msmq_core::prepare(
                 &b,
@@ -166,22 +353,8 @@ fn process(
                 },
             )?))
         }
-        Job::Calculate(q, rows, expr) => {
-            let column = Column::parse(&expr)?;
-            let mut values = Vec::new();
-            for h in rows {
-                let value = if h.size > 65536 {
-                    None
-                } else {
-                    column.extract(&b.read(&q, &h)?.body)
-                };
-                values.push(value.unwrap_or_else(|| "—".into()));
-            }
-            Update::Values(values)
-        }
-
         Job::Refresh(host, read_only) => tree(host, read_only),
-        Job::Page(q, index) => pages.load(q, index)?,
+        Job::Page(q, index, view) => pages.load(q, index, view)?,
         Job::Preview(q, h) => Update::Preview(Box::new(Preview::new(b.read(&q, &h)?))),
         Job::Review(r) => Update::Review(Box::new(msmq_core::prepare(&b, r)?)),
         Job::Apply(plan) => {
@@ -215,9 +388,14 @@ fn tree(host: String, read_only: bool) -> Update {
     let mut errors = Vec::new();
     let mut entries = Vec::new();
     let mut add = |group, name: String, format: String| {
-        let stats = match mq::stats(&host, &format) {
-            Ok((count, bytes)) => format!("{count} pesan • {bytes} B"),
-            Err(e) => format!("N/A · {e}"),
+        let result = if group == "Journal" {
+            mq::journal_stats(&host, format.trim_end_matches(";JOURNAL"))
+        } else {
+            mq::stats(&host, &format)
+        };
+        let (stats, error) = match result {
+            Ok(pair) => (Some(pair), String::new()),
+            Err(e) => (None, e.to_string()),
         };
         entries.push(Entry {
             group,
@@ -225,14 +403,23 @@ fn tree(host: String, read_only: bool) -> Update {
                 host: host.clone(),
                 name,
                 format,
-                read_only: read_only || !local,
+                read_only: read_only || !local || group == "Outgoing",
             },
             stats,
+            error,
         });
     };
+    match mq::outgoing_queues(&host) {
+        Ok(list) => {
+            for name in list {
+                add("Outgoing", name.clone(), name)
+            }
+        }
+        Err(e) => errors.push(format!("Outgoing: {e}")),
+    }
     for (group, result) in [
         ("Private", mq::private_queues(&host)),
-        ("Public · AD", mq::public_queues(&machine)),
+        ("Public", mq::public_queues(&machine)),
     ] {
         match result {
             Err(e) => errors.push(format!("{group}: {e}")),
@@ -245,11 +432,11 @@ fn tree(host: String, read_only: bool) -> Update {
                     } else {
                         direct.clone()
                     };
-                    add(group, name.clone(), format);
+                    add(group, name.clone(), format.clone());
                     add(
                         "Journal",
                         format!("{name};JOURNAL"),
-                        format!("{direct};JOURNAL"),
+                        format!("{format};JOURNAL"),
                     );
                 }
             }

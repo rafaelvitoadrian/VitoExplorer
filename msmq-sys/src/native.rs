@@ -215,11 +215,38 @@ pub fn stats(host: &str, format: &str) -> Result<(u32, u32)> {
     ))
 }
 pub fn private_queues(host: &str) -> Result<Vec<String>> {
-    let f = management(host, "MACHINE", &[PROPID_MGMT_MSMQ_PRIVATEQ])?;
-    let list = unsafe {
-        f.get(PROPID_MGMT_MSMQ_PRIVATEQ, VT_VECTOR | VT_LPWSTR)?
-            .calpwstr
-    };
+    machine_list(host, PROPID_MGMT_MSMQ_PRIVATEQ)
+}
+pub fn journal_stats(host: &str, format: &str) -> Result<(u32, u32)> {
+    let ids = [
+        PROPID_MGMT_QUEUE_JOURNAL_MESSAGE_COUNT,
+        PROPID_MGMT_QUEUE_BYTES_IN_JOURNAL,
+    ];
+    let f = management(host, &format!("QUEUE={format}"), &ids)?;
+    Ok((f.u32(ids[0])?, f.u32(ids[1])?))
+}
+pub fn outgoing_queues(host: &str) -> Result<Vec<String>> {
+    // ACTIVEQUEUES contains format names of both local and outbound queues.
+    // Check location on the manager, never open the remote destination here.
+    let mut out = Vec::new();
+    for format in machine_list(host, PROPID_MGMT_MSMQ_ACTIVEQUEUES)? {
+        let f = management(
+            host,
+            &format!("QUEUE={format}"),
+            &[PROPID_MGMT_QUEUE_LOCATION],
+        )?;
+        if f.text(PROPID_MGMT_QUEUE_LOCATION)?
+            .eq_ignore_ascii_case("REMOTE")
+        {
+            out.push(format);
+        }
+    }
+    Ok(out)
+}
+fn machine_list(host: &str, id: u32) -> Result<Vec<String>> {
+    let f = management(host, "MACHINE", &[id])?;
+
+    let list = unsafe { f.get(id, VT_VECTOR | VT_LPWSTR)?.calpwstr };
     let mut names = Vec::new();
     if list.pElems.is_null() {
         return Ok(names);

@@ -174,3 +174,60 @@ fn live_unreachable_host_is_not_an_empty_connection() {
     // The reserved .invalid domain must never identify a real server.
     assert!(private_queues("test-ve-offline.invalid").is_err());
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn live_inventory_and_journal_counters() {
+    let _com = Apartment::enter().unwrap();
+    let q = Fixture::new("inventory", false);
+    q.check();
+    let name = q.path.rsplit('\\').next().unwrap();
+    let found = private_queues(".")
+        .unwrap()
+        .into_iter()
+        .find(|p| {
+            p.rsplit('\\')
+                .next()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+        .expect("the new test queue must appear in the private queue list");
+    assert!(format_name(&found).unwrap().eq_ignore_ascii_case(&q.format));
+    let mut cfg = settings(&q.format).unwrap();
+    cfg.journal = true;
+    cfg.label = "VE inventory".into();
+    configure(&q.format, &cfg).unwrap();
+    assert_eq!(settings(&q.format).unwrap(), cfg);
+    let _cursor = Cursor::open(&q.format).unwrap();
+    assert!(
+        !outgoing_queues(".")
+            .unwrap()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(&q.format))
+    );
+    assert_eq!(journal_stats(".", &q.format).unwrap().0, 0);
+    send(
+        &q.format,
+        &Message {
+            body: b"journal".to_vec(),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let row = q.rows(1).remove(0);
+    q.check();
+    remove(&q.format, row.key, None).unwrap();
+    q.rows(0);
+    let start = Instant::now();
+    loop {
+        let (count, bytes) = journal_stats(".", &q.format).unwrap();
+        if count == 1 && bytes > 0 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "journal {count}, {bytes} bytes"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}

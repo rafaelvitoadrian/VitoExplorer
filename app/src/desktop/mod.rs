@@ -1,4 +1,45 @@
+mod commands;
+mod dialogs;
+mod look;
+mod messages;
+mod shell;
 mod worker;
+use look::*;
+use msmq_core::grid::{self, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Library {
+    named: BTreeMap<String, View>,
+    chosen: BTreeMap<String, String>,
+}
+impl Library {
+    fn validate(&self) -> msmq_core::Result<()> {
+        if self.named.len() > 128
+            || self
+                .named
+                .keys()
+                .any(|k| k.trim().is_empty() || k.len() > 80)
+        {
+            return Err(msmq_core::Error::Refused(
+                "Use a view name of 1–80 bytes (128 views maximum)",
+            ));
+        }
+        for view in self.named.values() {
+            view.validate()?
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Default)]
+struct Location {
+    queue: Option<Queue>,
+    group: Option<String>,
+    page: usize,
+    grid: View,
+    filter: String,
+}
+
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use egui_extras::{Column, TableBuilder};
@@ -33,12 +74,12 @@ pub fn run() -> eframe::Result<()> {
         "VitoExplorer VE",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            let mut dock = DockState::new(vec![Pane::Messages]);
-            dock.main_surface_mut()
-                .split_right(NodeIndex::root(), 0.65, vec![Pane::Inspector]);
+            theme(&cc.egui_ctx);
             Ok(Box::new(App {
-                dock,
+                show_servers: true,
+                show_body: true,
+                connect: false,
+                dock: layout(1, true),
                 sessions: vec![Session::new(&cc.egui_ctx, ".".into(), !smoke)],
                 host: String::new(),
                 active: 0,
@@ -47,11 +88,15 @@ pub fn run() -> eframe::Result<()> {
         }),
     )
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Pane {
-    Messages,
+    Messages(usize),
     Inspector,
 }
 struct App {
+    show_servers: bool,
+    show_body: bool,
+    connect: bool,
     dock: DockState<Pane>,
     sessions: Vec<Session>,
     host: String,
@@ -59,6 +104,15 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    About,
+    RemoveView(String),
+    Columns(View),
+    Filters(View, String),
+    SaveView(String),
+    Views,
+    Detail,
+    Destination(bool),
+
     Bulk {
         repetitions: usize,
         delay: u64,
@@ -69,6 +123,9 @@ enum Dialog {
         tx: bool,
     },
     Compose {
+        encoding: usize,
+        priority: u8,
+        delivery: bool,
         label: String,
         body: String,
     },
@@ -101,8 +158,27 @@ struct Session {
     rows: Vec<Header>,
     page: usize,
     filter: String,
-    expression: String,
-    values: Vec<String>,
+    values: Vec<Vec<String>>,
+    grid: View,
+    db: Library,
+    initializing: bool,
+    last_load: Instant,
+    loaded: String,
+    seconds: u64,
+    group: Option<String>,
+    queue_filter: String,
+    queue_sort: Option<(usize, bool)>,
+    queue_mark: Option<usize>,
+    changed: BTreeSet<String>,
+    anchor: Option<usize>,
+    tx: Option<bool>,
+    tab: usize,
+    tabs: Vec<Location>,
+    rebuild: bool,
+    edit_after: bool,
+    auto_view: bool,
+    recent: BTreeSet<usize>,
+
     selected: BTreeSet<usize>,
     preview: Option<Box<Preview>>,
     view: usize,
@@ -127,7 +203,25 @@ impl Session {
             rows: vec![],
             page: 0,
             filter: String::new(),
-            expression: String::new(),
+            grid: View::default(),
+            db: Library::default(),
+            initializing: connect,
+            last_load: Instant::now(),
+            loaded: String::new(),
+            seconds: 10,
+            group: None,
+            queue_filter: String::new(),
+            queue_sort: None,
+            queue_mark: None,
+            changed: BTreeSet::new(),
+            anchor: None,
+            tx: None,
+            tab: 0,
+            tabs: vec![Location::default()],
+            rebuild: false,
+            edit_after: false,
+            auto_view: true,
+            recent: BTreeSet::new(),
             values: vec![],
             selected: BTreeSet::new(),
             preview: None,
@@ -140,7 +234,7 @@ impl Session {
             destination: None,
         };
         if connect {
-            s.refresh();
+            s.dispatch(Job::ReadViews(s.host.clone()));
         }
         s
     }
@@ -161,12 +255,16 @@ impl Session {
         self.preview = None;
         self.rows.clear();
         self.values.clear();
-        self.filter.clear();
+        self.anchor = None;
+        self.recent.clear();
+        self.tx = None;
+        self.loaded.clear();
         self.page = 0;
     }
     fn load(&mut self, index: usize) {
         if let Some(q) = self.queue.clone() {
-            self.dispatch(Job::Page(q, index))
+            self.last_load = Instant::now();
+            self.dispatch(Job::Page(q, index, self.grid.clone()))
         }
     }
     fn poll(&mut self) {
@@ -178,12 +276,18 @@ impl Session {
                 self.bulk = false;
             }
             match reply {
-                Err(e) => self.status = e,
+                Err(e) => {
+                    self.edit_after = false;
+                    self.status = e;
+                    self.last_load = Instant::now();
+                }
                 Ok(Update::Notice(s)) => self.status = s,
-                Ok(Update::Values(v)) => {
-                    self.values = v;
-                    self.selected.clear();
-                    self.preview = None;
+                Ok(Update::Views(db)) => {
+                    self.db = db;
+                    if !self.initializing {
+                        self.apply_saved();
+                        self.load(0);
+                    }
                 }
                 Ok(Update::Acl(before)) => {
                     self.dialog = Some(Dialog::Acl {
@@ -192,31 +296,108 @@ impl Session {
                     })
                 }
                 Ok(Update::Tree(entries, errors)) => {
+                    self.changed.clear();
+                    let old: BTreeMap<_, _> = self
+                        .entries
+                        .iter()
+                        .map(|e| (&e.queue.format, e.stats))
+                        .collect();
+                    for e in &entries {
+                        if old
+                            .get(&e.queue.format)
+                            .is_some_and(|prev| *prev != e.stats)
+                        {
+                            self.changed.insert(e.queue.format.clone());
+                        }
+                    }
+                    self.queue_mark = None;
                     self.entries = entries;
                     self.diagnostics = errors;
                     self.last_refresh = Instant::now();
                 }
-                Ok(Update::Rows(rows, page)) => {
+                Ok(Update::Rows(rows, page, values, tx)) => {
+                    let old: std::collections::HashSet<_> =
+                        self.rows.iter().map(|h| h.key).collect();
+                    let selected: std::collections::HashSet<_> =
+                        self.selection().iter().map(|h| h.key).collect();
+                    let preview = self.preview.take();
+                    let same = self.page == page;
                     self.reset();
+                    self.tx = tx;
+                    self.values = values;
+                    if same && !old.is_empty() {
+                        for (i, h) in rows.iter().enumerate() {
+                            if !old.contains(&h.key) {
+                                self.recent.insert(i);
+                            }
+                            if selected.contains(&h.key) {
+                                self.selected.insert(i);
+                            }
+                        }
+                        self.preview = preview.filter(|p| {
+                            self.selected
+                                .iter()
+                                .any(|&i| rows[i].key == p.msg.header.key)
+                        });
+                    }
                     self.rows = rows;
                     self.page = page;
+                    self.loaded = grid::clock();
+                    self.last_load = Instant::now();
                 }
-                Ok(Update::Preview(value)) => self.preview = Some(value),
-                Ok(Update::Review(plan)) => self.dialog = Some(Dialog::Confirm(plan)),
+                Ok(Update::Preview(value)) => {
+                    if self.auto_view {
+                        let text = value.views[1].1.trim_start_matches('\u{feff}').trim_start();
+                        self.view = if msmq_core::likely_nrbf(&value.msg.body) {
+                            6
+                        } else if text.starts_with('<') {
+                            4
+                        } else if text.starts_with(['{', '[']) {
+                            5
+                        } else if value.msg.body.starts_with(&[255, 254]) {
+                            2
+                        } else if value.msg.body.starts_with(&[254, 255]) {
+                            3
+                        } else {
+                            1
+                        };
+                    }
+                    self.preview = Some(value);
+                    if std::mem::take(&mut self.edit_after) {
+                        self.dialog = Some(Dialog::Detail)
+                    }
+                }
                 Ok(Update::Changed(text)) => {
                     self.status = text;
                     self.reset();
-                    self.queue = None;
+                    self.clipboard = None;
                     self.destination = None;
-                    self.refresh();
+                    if self.queue.is_some() {
+                        self.load(0)
+                    } else {
+                        self.refresh()
+                    }
                 }
+                Ok(Update::Review(plan)) => self.dialog = Some(Dialog::Confirm(plan)),
                 Ok(Update::Properties(s)) => self.dialog = Some(Dialog::Props(s)),
             }
+            if self.initializing {
+                self.initializing = false;
+                self.refresh();
+            }
+        }
+        if self.grid.auto
+            && self.queue.is_some()
+            && self.dialog.is_none()
+            && !self.busy
+            && self.last_load.elapsed() >= Duration::from_secs(self.grid.seconds)
+        {
+            self.load(self.page)
         }
         if self.auto
             && self.dialog.is_none()
             && !self.busy
-            && self.last_refresh.elapsed() > Duration::from_secs(15)
+            && self.last_refresh.elapsed() > Duration::from_secs(self.seconds)
         {
             self.refresh()
         }
@@ -250,7 +431,7 @@ impl Session {
                 cut,
             });
             self.status = format!(
-                "{} pesan ditandai. Buka queue tujuan untuk menempel.",
+                "{} message(s) marked. Open the destination queue and paste.",
                 self.selected.len()
             );
         }
@@ -271,641 +452,96 @@ impl Session {
             }))
         }
     }
-    fn queue_actions(&mut self, ui: &mut Ui) {
-        if let Some(q) = self.queue.clone() {
-            if ui.button("Properti").clicked() {
-                self.dispatch(Job::Properties(q))
-            }
-            ui.add_enabled_ui(self.can_write(), |ui| {
-                if ui.button("Purge…").clicked() {
-                    self.review(Action::Purge)
-                }
-                if ui.button("Hapus queue…").clicked() {
-                    self.review(Action::DeleteQueue)
-                }
-            });
-        }
+    fn apply_saved(&mut self) {
+        self.grid = self
+            .queue
+            .as_ref()
+            .and_then(|q| self.db.chosen.get(&q.format))
+            .and_then(|k| self.db.named.get(k))
+            .cloned()
+            .unwrap_or_default();
+        self.filter.clear();
+        self.reset();
     }
-    fn tree(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Queue");
-            if ui.button("Refresh").clicked() {
-                self.refresh()
-            }
-            if ui
-                .add_enabled(!self.read_only, egui::Button::new("+ Baru"))
-                .clicked()
-            {
-                self.dialog = Some(Dialog::Create {
-                    label: String::new(),
-                    private: true,
-                    tx: false,
-                })
-            }
-        });
-        ui.checkbox(&mut self.auto, "Perbarui statistik tiap 15 dtk");
-        if !self.diagnostics.is_empty() {
-            ui.colored_label(Color32::GOLD, &self.diagnostics);
-        }
-        ui.separator();
-        ScrollArea::vertical().show(ui, |ui| {
-            for group in ["Private", "Public · AD", "Journal", "System"] {
-                egui::CollapsingHeader::new(group)
-                    .default_open(group == "Private" || group == "System")
-                    .show(ui, |ui| {
-                        for i in 0..self.entries.len() {
-                            if self.entries[i].group != group {
-                                continue;
-                            }
-                            let e = &self.entries[i];
-                            let q = e.queue.clone();
-                            let name = q.name.rsplit('\\').next().unwrap_or(&q.name);
-                            let active = self.queue.as_ref() == Some(&q);
-                            let response = ui
-                                .selectable_label(active, format!("{name}\n{}", e.stats))
-                                .on_hover_text(&q.name);
-                            if response.clicked() || (response.secondary_clicked() && !active) {
-                                self.reset();
-                                self.queue = Some(q.clone());
-                                self.load(0);
-                            }
-                            if active {
-                                response.context_menu(|ui| self.queue_actions(ui));
-                            }
-                            if let Some(payload) = response.dnd_release_payload::<Transfer>()
-                                && self.can_write()
-                                && self.queue.as_ref() == Some(&payload.source)
-                            {
-                                self.dispatch(Job::Review(Request {
-                                    queue: payload.source.clone(),
-                                    selection: payload.rows.clone(),
-                                    action: if ui.input(|i| i.modifiers.ctrl) {
-                                        Action::Copy(q)
-                                    } else {
-                                        Action::Move(q)
-                                    },
-                                }))
-                            }
-                        }
-                    });
-            }
-        });
-    }
-    fn actions(&mut self, ui: &mut Ui) {
-        ui.add_enabled_ui(self.can_write(), |ui| {
-            if self.clipboard.is_some() && ui.button("Tempel…").clicked() {
-                self.paste()
-            }
-            if ui.button("Kirim…").clicked() {
-                self.dialog = Some(Dialog::Compose {
-                    label: String::new(),
-                    body: String::new(),
-                })
-            }
-            ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
-                if ui.button("Kirim massal…").clicked() {
-                    self.dialog = Some(Dialog::Bulk {
-                        repetitions: 1,
-                        delay: 100,
-                    })
-                }
-                if ui.button("Hapus pesan…").clicked() {
-                    self.review(Action::Delete)
-                }
-                egui::ComboBox::from_id_salt("destination")
-                    .selected_text(
-                        self.destination
-                            .as_ref()
-                            .map_or("Pilih tujuan", |q| &q.name),
-                    )
-                    .show_ui(ui, |ui| {
-                        for e in &self.entries {
-                            if e.queue.writable().is_ok() && self.queue.as_ref() != Some(&e.queue) {
-                                ui.selectable_value(
-                                    &mut self.destination,
-                                    Some(e.queue.clone()),
-                                    &e.queue.name,
-                                );
-                            }
-                        }
-                    });
-                if let Some(q) = self.destination.clone() {
-                    if ui.button("Salin…").clicked() {
-                        self.review(Action::Copy(q.clone()))
-                    }
-                    if ui.button("Pindah…").clicked() {
-                        self.review(Action::Move(q))
-                    }
-                }
-            });
-        });
-    }
-    fn table(&mut self, ui: &mut Ui) {
-        let Some(q) = self.queue.clone() else {
-            ui.centered_and_justified(|ui| ui.label("Pilih queue untuk membaca dengan Peek"));
-            return;
+    fn remember(&mut self) {
+        self.tabs[self.tab] = Location {
+            queue: self.queue.clone(),
+            group: self.group.clone(),
+            page: self.page,
+            grid: self.grid.clone(),
+            filter: self.filter.clone(),
         };
-        ui.heading(&q.name);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Muat ulang").clicked() {
-                self.load(0)
-            }
-            if ui
-                .add_enabled(self.page > 0, egui::Button::new("Sebelumnya"))
-                .clicked()
-            {
-                self.load(self.page - 1)
-            }
-            ui.label(format!(
-                "Halaman {} · {} dipilih",
-                self.page + 1,
-                self.selected.len()
-            ));
-            if ui
-                .add_enabled(self.rows.len() == PAGE, egui::Button::new("Berikutnya"))
-                .clicked()
-            {
-                self.load(self.page + 1)
-            }
-            self.queue_actions(ui);
-        });
-        ui.horizontal_wrapped(|ui| self.actions(ui));
-        ui.small(
-            "Ctrl+klik untuk multi-select. Seret ke queue untuk pindah, Ctrl+seret untuk menyalin.",
-        );
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Simpan definisi").clicked() {
-                self.dispatch(Job::Export(q.clone(), vec![]))
-            }
-            if ui
-                .add_enabled(!self.selected.is_empty(), egui::Button::new("Simpan pesan"))
-                .clicked()
-            {
-                self.dispatch(Job::Export(q.clone(), self.selection()))
-            }
-            if ui
-                .add_enabled(self.can_write(), egui::Button::new("Muat arsip…"))
-                .on_hover_text("Terapkan definisi ke queue aktif atau kirim ulang isi arsip pesan")
-                .clicked()
-            {
-                self.dispatch(Job::Import(q.clone()))
-            }
-            if ui.button("Izin").clicked() {
-                self.dispatch(Job::Acl(q.clone()))
-            }
-            if ui
-                .add_enabled(
-                    self.can_write()
-                        && self.selected.len() == 1
-                        && self
-                            .preview
-                            .as_ref()
-                            .is_some_and(|p| !msmq_core::likely_nrbf(&p.msg.body)),
-                    egui::Button::new("Edit dan kirim…"),
-                )
-                .clicked()
-                && let Some(p) = &self.preview
-            {
-                if let Ok(body) = std::str::from_utf8(&p.msg.body)
-                    && body.len() <= 65536
-                {
-                    self.dialog = Some(Dialog::Edit {
-                        label: p.msg.header.label.clone(),
-                        body: body.into(),
-                        keep: true,
-                    })
-                } else {
-                    self.status = "Editor hanya mendukung teks UTF-8 sampai 64 KiB".into()
-                }
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("Cari label, ID atau nilai di halaman")
-                        .desired_width(210.),
-                )
-                .changed()
-            {
-                self.selected.clear();
-                self.preview = None;
-            }
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.expression)
-                        .hint_text("XPath / JSONPath")
-                        .desired_width(145.),
-                )
-                .changed()
-            {
-                self.values.clear();
-                self.selected.clear();
-                self.preview = None;
-            }
-            if ui
-                .button("Hitung kolom")
-                .on_hover_text("Body UTF-8 hingga 64 KiB, hanya halaman ini")
-                .clicked()
-            {
-                self.dispatch(Job::Calculate(
-                    q.clone(),
-                    self.rows.clone(),
-                    self.expression.clone(),
-                ))
-            }
-        });
-        let filter = self.filter.to_lowercase();
-        let visible: Vec<_> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| {
-                (filter.is_empty()
-                    || h.label.to_lowercase().contains(&filter)
-                    || h.key.lookup.to_string().contains(&filter)
-                    || self
-                        .values
-                        .get(i)
-                        .is_some_and(|s| s.to_lowercase().contains(&filter)))
-                .then_some(i)
-            })
-            .collect();
-        if ui.is_enabled() && !ui.ctx().wants_keyboard_input() && !self.busy {
-            let pressed = |key| ui.input(|i| i.key_pressed(key));
-            let ctrl = ui.input(|i| i.modifiers.ctrl);
-            use egui::Key;
-            if pressed(Key::F5) {
-                self.load(0)
-            } else if ctrl && pressed(Key::A) {
-                self.selected = visible.iter().copied().collect();
-                self.preview = None;
-            } else if ctrl && pressed(Key::S) && !self.selected.is_empty() {
-                self.dispatch(Job::Export(q.clone(), self.selection()))
-            } else if self.can_write() {
-                if pressed(Key::Delete) && !self.selected.is_empty() {
-                    self.review(Action::Delete)
-                } else if pressed(Key::Insert) {
-                    self.dialog = Some(Dialog::Compose {
-                        label: String::new(),
-                        body: String::new(),
-                    })
-                } else if ctrl && pressed(Key::G) {
-                    self.review(Action::Purge)
-                } else if ctrl && pressed(Key::L) {
-                    self.dispatch(Job::Import(q.clone()))
-                } else if ctrl && pressed(Key::X) {
-                    self.copy_selection(true)
-                } else if ctrl && pressed(Key::C) {
-                    self.copy_selection(false)
-                } else if ctrl && pressed(Key::V) {
-                    self.paste()
-                }
-            }
-        }
-        let mut clicked = None;
-        TableBuilder::new(ui)
-            .striped(true)
-            .resizable(true)
-            .sense(egui::Sense::click_and_drag())
-            .column(Column::initial(70.))
-            .column(Column::remainder().at_least(80.).clip(true))
-            .column(Column::initial(80.))
-            .column(Column::initial(104.))
-            .column(Column::initial(56.))
-            .column(Column::initial(85.).clip(true))
-            .header(25., |mut row| {
-                for name in ["No.", "Label", "Byte", "Kirim (Unix)", "Prioritas", "Nilai"] {
-                    row.col(|ui| {
-                        ui.strong(name);
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(25., visible.len(), |mut row| {
-                    let i = visible[row.index()];
-                    let h = &self.rows[i];
-                    row.set_selected(self.selected.contains(&i));
-                    for value in [
-                        (i + self.page * PAGE + 1).to_string(),
-                        h.label.clone(),
-                        h.size.to_string(),
-                        h.sent.to_string(),
-                        h.priority.to_string(),
-                        self.values.get(i).cloned().unwrap_or_default(),
-                    ] {
-                        row.col(|ui| {
-                            ui.label(value);
-                        });
-                    }
-                    let response = row.response();
-                    if response.clicked() {
-                        clicked = Some(i)
-                    }
-                    if (response.drag_started() || response.secondary_clicked())
-                        && !self.selected.contains(&i)
-                    {
-                        self.selected.clear();
-                        self.selected.insert(i);
-                        self.preview = None;
-                    }
-                    if response.drag_started() && self.can_write() {
-                        response.dnd_set_drag_payload(Transfer {
-                            source: q.clone(),
-                            rows: self.selection(),
-                            cut: false,
-                        });
-                    }
-                    response.context_menu(|ui| {
-                        if ui.button("Lihat properti").clicked() {
-                            self.view = 0;
-                            self.dispatch(Job::Preview(q.clone(), self.rows[i].clone()));
-                            ui.close();
-                        }
-                        ui.add_enabled_ui(self.can_write(), |ui| {
-                            if ui.button("Salin   Ctrl+C").clicked() {
-                                self.copy_selection(false);
-                                ui.close();
-                            }
-                            if ui.button("Potong   Ctrl+X").clicked() {
-                                self.copy_selection(true);
-                                ui.close();
-                            }
-                            if ui.button("Hapus…   Del").clicked() {
-                                self.review(Action::Delete);
-                                ui.close();
-                            }
-                        });
-                    });
-                })
-            });
-        if let Some(i) = clicked {
-            if !ui.input(|i| i.modifiers.ctrl) {
-                self.selected.clear()
-            }
-            if !self.selected.insert(i) {
-                self.selected.remove(&i);
-            }
-            self.preview = None;
-            if self.selected.contains(&i) {
-                self.dispatch(Job::Preview(q, self.rows[i].clone()))
-            }
-        }
     }
-    fn inspect(&mut self, ui: &mut Ui) {
-        let Some(p) = &self.preview else {
-            ui.label("Pilih pesan untuk menampilkan properti dan body.");
+    fn switch(&mut self, n: usize) {
+        if self.busy || self.dialog.is_some() || n >= self.tabs.len() || n == self.tab {
             return;
-        };
-        ui.horizontal_wrapped(|ui| {
-            for (i, (label, _)) in p.views.iter().enumerate() {
-                ui.selectable_value(&mut self.view, i, *label);
-            }
-        });
-        if msmq_core::likely_nrbf(&p.msg.body) {
-            ui.colored_label(
-                Color32::GOLD,
-                "Dugaan .NET BinaryFormatter / NRBF · hanya baca · tanpa deserialisasi",
-            );
         }
-        if p.msg.body.len() > 65536 || p.msg.extension.len() > 16384 {
-            ui.colored_label(
-                Color32::GOLD,
-                "Preview dibatasi 64 KiB body / 16 KiB extension.",
-            );
-        }
-        ui.separator();
-        ScrollArea::both().show(ui, |ui| ui.monospace(&p.views[self.view].1));
+        self.remember();
+        self.activate(n);
     }
-    fn modal(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.dialog.take() else {
-            return;
-        };
-        let mut close = false;
-        let mut accept = false;
-        egui::Modal::new(egui::Id::new("review")).show(ctx, |ui| {
-            ui.set_width(450.);
-            match &mut dialog {
-                Dialog::Bulk { repetitions, delay } => {
-                    ui.heading("Kirim massal ke queue aktif");
-                    ui.add(
-                        egui::DragValue::new(repetitions)
-                            .range(1..=100000)
-                            .suffix(" pengulangan"),
-                    );
-                    ui.add(egui::DragValue::new(delay).range(0..=60000).suffix(" ms"));
-                    ui.label(format!(
-                        "Total {} pesan",
-                        self.selected.len() * *repetitions
-                    ));
-                }
-                Dialog::Edit { label, body, keep } => {
-                    ui.heading("Edit dan kirim ulang · UTF-8");
-                    ui.text_edit_singleline(label);
-                    ui.add(egui::TextEdit::multiline(body).desired_rows(10));
-                    ui.checkbox(keep, "Pertahankan asli (wajib untuk nontransactional)");
-                }
-                Dialog::Acl { before, after } => {
-                    ui.heading("Izin queue • DACL (SDDL)");
-                    ScrollArea::vertical().max_height(250.).show(ui, |ui| {
-                        ui.monospace(before.as_str());
-                        ui.add_enabled(!self.read_only, egui::TextEdit::multiline(after));
-                    });
-                }
-                Dialog::Confirm(p) => {
-                    ui.heading("Tinjau operasi");
-                    ScrollArea::vertical()
-                        .max_height(300.)
-                        .show(ui, |ui| ui.label(p.description()));
-                }
-                Dialog::Create { label, private, tx } => {
-                    ui.heading("Buat queue");
-                    ui.text_edit_singleline(label);
-                    ui.checkbox(private, "Private (nonaktif untuk Public AD)");
-                    ui.checkbox(tx, "Transactional");
-                }
-                Dialog::Compose { label, body } => {
-                    ui.heading("Pesan baru · UTF-8");
-                    ui.label("Label");
-                    ui.text_edit_singleline(label);
-                    ui.label("Body");
-                    ui.add(egui::TextEdit::multiline(body).desired_rows(10));
-                }
-                Dialog::Props(s) => {
-                    ui.heading("Properti queue");
-                    ui.label(format!("Transactional: {}", s.transactional));
-                    ui.label("Label");
-                    ui.text_edit_singleline(&mut s.label);
-                    ui.add(egui::DragValue::new(&mut s.quota_kb).suffix(" KB"));
-                    ui.checkbox(&mut s.journal, "Journal");
-                }
-            }
-            ui.horizontal(|ui| {
-                close =
-                    ui.button("Batal").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
-                let ok = if matches!(dialog, Dialog::Confirm(_)) {
-                    "Konfirmasi"
-                } else {
-                    "Lanjut"
-                };
-                accept = ui
-                    .add_enabled(!self.read_only, egui::Button::new(ok))
-                    .clicked();
-            });
-        });
-        if close {
+    fn activate(&mut self, n: usize) {
+        self.tab = n;
+        self.reset();
+        self.queue_mark = None;
+        self.queue_filter.clear();
+        let loc = self.tabs[n].clone();
+        self.queue = loc.queue;
+        self.group = loc.group;
+        self.grid = loc.grid;
+        self.filter = loc.filter;
+        self.load(loc.page);
+    }
+    fn open(&mut self, q: Option<Queue>, group: Option<String>, new: bool) {
+        if self.busy || self.dialog.is_some() {
             return;
         }
-        if !accept {
-            self.dialog = Some(dialog);
+        if new {
+            self.remember();
+            self.tab = self.tabs.len();
+            self.tabs.push(Location::default());
+            self.rebuild = true;
+        }
+        self.queue = q;
+        self.group = group;
+        self.status.clear();
+        self.queue_filter.clear();
+        self.queue_mark = None;
+        self.apply_saved();
+        self.load(0);
+    }
+    fn close(&mut self, i: usize) {
+        if self.busy || self.dialog.is_some() || i >= self.tabs.len() {
             return;
         }
-        match dialog {
-            Dialog::Acl { before, after } => self.review(Action::Permissions { before, after }),
-            Dialog::Edit { label, body, keep } => {
-                if let Some(p) = self.preview.take() {
-                    let mut msg = p.msg;
-                    msg.header.label = label;
-                    msg.body = body.into_bytes();
-                    self.review(if keep {
-                        Action::Send(msg)
-                    } else {
-                        Action::Replace(msg)
-                    })
-                }
-            }
-            Dialog::Bulk { repetitions, delay } => self.review(Action::Bulk { repetitions, delay }),
-            Dialog::Confirm(p) => {
-                self.bulk = p.is_bulk();
-                self.dispatch(Job::Apply(*p))
-            }
-            Dialog::Props(s) => self.review(Action::Configure(s)),
-            Dialog::Create { label, private, tx } => match mq::path(".", &label, private) {
-                Ok(path) => self.dispatch(Job::Create(path, tx)),
-                Err(e) => self.status = e.to_string(),
-            },
-            Dialog::Compose { label, body } => self.review(Action::Send(Message {
-                header: Header {
-                    label,
-                    delivery: 1,
-                    priority: 3,
-                    ..Default::default()
-                },
-                body: body.into_bytes(),
-                ..Default::default()
-            })),
+        self.remember();
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            self.tabs.push(Location::default())
         }
+        self.rebuild = true;
+        self.activate((self.tab - usize::from(i < self.tab)).min(self.tabs.len() - 1));
+    }
+    fn protect(&mut self) {
+        self.reset();
+        self.queue = None;
+        self.group = None;
+        self.clipboard = None;
+        self.destination = None;
+        self.entries.clear();
+        self.tabs = vec![Location::default()];
+        self.tab = 0;
+        self.rebuild = true;
+        self.refresh();
+    }
+    fn visible(&self) -> Vec<usize> {
+        self.grid
+            .indices(&self.rows, &self.values, self.page, &self.filter)
+    }
+    fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.preview = None;
+        self.anchor = None;
     }
 }
-impl TabViewer for Session {
-    type Tab = Pane;
-    fn title(&mut self, t: &mut Pane) -> egui::WidgetText {
-        match t {
-            Pane::Messages => "Pesan",
-            Pane::Inspector => "Inspektur",
-        }
-        .into()
-    }
-    fn is_closeable(&self, _: &Pane) -> bool {
-        false
-    }
-    fn ui(&mut self, ui: &mut Ui, t: &mut Pane) {
-        ui.add_enabled_ui(!self.busy && self.dialog.is_none(), |ui| match t {
-            Pane::Messages => self.table(ui),
-            Pane::Inspector => self.inspect(ui),
-        });
-    }
-}
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_secs(1));
-        for s in &mut self.sessions {
-            s.poll()
-        }
-        egui::TopBottomPanel::top("connections").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("VE")
-                        .size(22.)
-                        .strong()
-                        .color(Color32::from_rgb(92, 218, 201)),
-                );
-                ui.strong("VitoExplorer");
-                ui.separator();
-                for (i, s) in self.sessions.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut self.active,
-                        i,
-                        if s.host == "." { "Lokal" } else { &s.host },
-                    );
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.host)
-                        .hint_text("Host remote")
-                        .desired_width(140.),
-                );
-                if ui.button("Hubungkan").clicked() && mq::path(&self.host, "q", true).is_ok() {
-                    if let Some(i) = self
-                        .sessions
-                        .iter()
-                        .position(|s| s.host.eq_ignore_ascii_case(&self.host))
-                    {
-                        self.active = i
-                    } else {
-                        self.active = self.sessions.len();
-                        self.sessions
-                            .push(Session::new(ctx, std::mem::take(&mut self.host), true));
-                    }
-                }
-            });
-        });
-        let s = &mut self.sessions[self.active];
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if s.busy && s.bulk {
-                    ui.label(format!("{} terkirim", s.worker.progress.sent()));
-                    if ui.button("Hentikan").clicked() {
-                        s.worker.progress.cancel()
-                    }
-                    ctx.request_repaint_after(Duration::from_millis(150));
-                }
-                if s.busy {
-                    ui.spinner();
-                }
-                if ui
-                    .add_enabled(
-                        !s.busy && s.host == "." && s.dialog.is_none(),
-                        egui::Checkbox::new(&mut s.read_only, "Read-only"),
-                    )
-                    .changed()
-                {
-                    s.reset();
-                    s.queue = None;
-                    s.destination = None;
-                    s.entries.clear();
-                    s.clipboard = None;
-                    s.refresh();
-                }
-                if s.host != "." {
-                    ui.label("Remote · hanya baca");
-                }
-                ui.separator();
-                ui.label(&s.status);
-            });
-        });
-        egui::SidePanel::left("queues")
-            .default_width(256.)
-            .show(ctx, |ui| {
-                ui.add_enabled_ui(!s.busy && s.dialog.is_none(), |ui| s.tree(ui));
-            });
-        egui::CentralPanel::default()
-            .show(ctx, |ui| DockArea::new(&mut self.dock).show_inside(ui, s));
-        s.modal(ctx);
-        if self.smoke {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;

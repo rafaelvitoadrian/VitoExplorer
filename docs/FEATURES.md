@@ -194,6 +194,8 @@ Pembungkus installer Inno Setup berupa PE32. Program yang dikemas berasal dari `
 
 Tahap data — 21 tes msmq-core dan Clippy lulus di Linux. Mencakup filter kolom dengan % dan angka, AND/OR, urut tanpa perubahan indeks sumber, validasi view dan CSV biner. Skema CSV VE menggunakan BodyHex dan ExtensionHex. Kompatibilitas dengan CSV Cogin **BELUM TERVERIFIKASI**.
 
+Tahap antarmuka — 23 tes portabel, pemeriksaan format, Clippy MSVC dan actionlint lulus. Enam tes egui dengan worker simulasi lulus. Render uji memakai data sintetis tanpa akses queue. Perintah Windows, statistik journal dan installer baru menunggu GitHub Actions.
+
 ## Checklist fase
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.

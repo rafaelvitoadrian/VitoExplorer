@@ -1,0 +1,711 @@
+use super::*;
+use egui::Key;
+
+impl App {
+    fn menu(&mut self, ui: &mut Ui) {
+        let s = &mut self.sessions[self.active];
+        let ready = !s.busy && s.dialog.is_none();
+        let press = |k| ui.input(|i| i.key_pressed(k) && i.modifiers.ctrl);
+        if ready && !ui.ctx().wants_keyboard_input() {
+            if press(Key::N) {
+                s.dispatch(Job::NewWindow)
+            } else if press(Key::T) {
+                s.open(None, None, true)
+            } else if press(Key::W) {
+                s.close(s.tab)
+            } else if press(Key::Q) {
+                s.new_queue(s.group.as_deref() != Some("Public"))
+            } else if press(Key::Tab) {
+                let n = s.tabs.len();
+                s.switch(
+                    (s.tab
+                        + if ui.input(|i| i.modifiers.shift) {
+                            n - 1
+                        } else {
+                            1
+                        })
+                        % n,
+                );
+            }
+        }
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 13.;
+            ui.add_enabled_ui(ready, |ui| {
+                ui.menu_button("File", |ui| {
+                    if item(ui, "Add Computer…", "", true) {
+                        self.connect = true
+                    }
+                    if item(ui, "New Window", "Ctrl+N", true) {
+                        s.dispatch(Job::NewWindow)
+                    }
+                    if item(ui, "New Tab", "Ctrl+T", true) {
+                        s.open(None, None, true)
+                    }
+                    if item(ui, "Close Tab", "Ctrl+W", true) {
+                        s.close(s.tab)
+                    }
+                    ui.separator();
+                    if item(
+                        ui,
+                        "Export Bodies…",
+                        "",
+                        s.queue.is_some() && !s.selected.is_empty(),
+                    ) {
+                        s.dispatch(Job::Export(
+                            s.queue.clone().unwrap(),
+                            s.selection(),
+                            Format::Bodies,
+                        ))
+                    }
+                    if item(ui, "Exit", "Alt+F4", true) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
+                    }
+                });
+                ui.menu_button("Queue", |ui| {
+                    s.queue_menu(ui, s.queue.clone().or_else(|| s.marked_queue()))
+                });
+                ui.menu_button("Message", |ui| s.message_menu(ui));
+                ui.menu_button("View", |ui| {
+                    if item(ui, "New Tab", "Ctrl+T", true) {
+                        s.open(None, None, true)
+                    }
+                    if item(ui, "New Window", "Ctrl+N", true) {
+                        s.dispatch(Job::NewWindow)
+                    }
+                    if item(ui, "Close Tab", "Ctrl+W", true) {
+                        s.close(s.tab)
+                    }
+                    ui.separator();
+                    s.view_menu(ui);
+                    ui.separator();
+                    ui.checkbox(&mut self.show_servers, "Servers");
+                    if ui.checkbox(&mut self.show_body, "Message Body").changed() {
+                        s.rebuild = true;
+                    }
+                    if ui.button("Reset Layout").clicked() {
+                        self.show_servers = true;
+                        self.show_body = true;
+                        s.rebuild = true;
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Help", |ui| {
+                    if item(ui, "About VitoExplorer VE", "", true) {
+                        s.dialog = Some(Dialog::About)
+                    }
+                });
+            });
+        });
+    }
+    fn connect_dialog(&mut self, ctx: &egui::Context) {
+        if !self.connect {
+            return;
+        }
+        egui::Modal::new(egui::Id::new("add")).show(ctx, |ui| {
+            ui.set_width(360.);
+            ui.heading("Add Computer");
+            ui.separator();
+            ui.label("MSMQ computer name   (. for this computer)");
+            let field = ui.text_edit_singleline(&mut self.host);
+            if field.gained_focus() || !ctx.wants_keyboard_input() {
+                field.request_focus();
+            }
+            ui.label("Remote connections use Windows credentials and open read-only.");
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.connect = false;
+                }
+                let name = self.host.trim();
+                let valid = mq::path(name, "q", true).is_ok();
+                if valid
+                    && (ui.button("Connect").clicked() || ui.input(|i| i.key_pressed(Key::Enter)))
+                {
+                    self.active = self
+                        .sessions
+                        .iter()
+                        .position(|s| s.host.eq_ignore_ascii_case(name))
+                        .unwrap_or_else(|| {
+                            self.sessions.push(Session::new(ctx, name.into(), true));
+                            self.sessions.len() - 1
+                        });
+                    self.sessions[self.active].rebuild = true;
+                    self.host.clear();
+                    self.connect = false;
+                    self.show_servers = true;
+                }
+            });
+        });
+    }
+    fn servers(&mut self, ui: &mut Ui) {
+        let mut change = None;
+        let mut remove = None;
+        let active = self.active;
+        let s = &mut self.sessions[active];
+        band().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.strong("Servers");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Hide Servers").clicked() {
+                        self.show_servers = false;
+                    }
+                });
+            });
+        });
+        band().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if icon(ui, Icon::Refresh, "Refresh queues", !s.busy) {
+                    s.refresh()
+                }
+                if icon(ui, Icon::Add, "Add Computer", true) {
+                    self.connect = true
+                }
+                if icon(ui, Icon::Tab, "New Tab  Ctrl+T", !s.busy) {
+                    s.open(None, None, true)
+                }
+                if icon(ui, Icon::New, "New Queue  Ctrl+Q", !s.read_only && !s.busy) {
+                    s.new_queue(true)
+                }
+            });
+        });
+        let h = (ui.available_height() - 30.).max(50.);
+        ScrollArea::both()
+            .id_salt("server tree")
+            .max_height(h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                egui::CollapsingHeader::new("MSMQ")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for (index, s) in self.sessions.iter_mut().enumerate() {
+                            let selected = index == active;
+                            let name = computer(&s.host);
+                            let label = if s.host == "." {
+                                format!("{name} (MSMQ)")
+                            } else {
+                                format!("{name} (Remote MSMQ)")
+                            };
+                            let r = ui
+                                .horizontal(|ui| {
+                                    glyph(ui, Icon::Server);
+                                    ui.selectable_label(selected, RichText::new(label).strong())
+                                })
+                                .inner;
+                            if r.clicked() {
+                                change = Some(index)
+                            }
+                            r.context_menu(|ui| {
+                                if item(ui, "Add Computer…", "", true) {
+                                    self.connect = true
+                                }
+                                if item(ui, "Refresh", "F5", !s.busy) {
+                                    s.refresh()
+                                }
+                                if item(
+                                    ui,
+                                    "Remove Computer",
+                                    "",
+                                    s.host != "." && !s.busy && s.dialog.is_none(),
+                                ) {
+                                    remove = Some(index)
+                                }
+                            });
+                            if selected {
+                                ui.indent(s.host.clone(), |ui| {
+                                    ui.add_enabled_ui(!s.busy && s.dialog.is_none(), |ui| {
+                                        s.tree(ui)
+                                    });
+                                });
+                            }
+                        }
+                    });
+            });
+        band().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let s = &mut self.sessions[active];
+                interval(ui, &mut s.auto, &mut s.seconds);
+            });
+        });
+        if let Some(i) = remove {
+            self.sessions.remove(i);
+            change = Some(0);
+        }
+        if let Some(i) = change {
+            self.active = i;
+            self.sessions[i].rebuild = true;
+        }
+    }
+    pub(super) fn draw(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint_after(Duration::from_secs(1));
+        for s in &mut self.sessions {
+            s.poll()
+        }
+        egui::TopBottomPanel::top("menu")
+            .frame(egui::Frame::NONE.fill(BASE).inner_margin(2))
+            .show(ctx, |ui| self.menu(ui));
+        egui::TopBottomPanel::bottom("status")
+            .frame(egui::Frame::NONE.fill(BASE).inner_margin(3))
+            .show(ctx, |ui| self.sessions[self.active].status_bar(ui));
+        if self.show_servers {
+            egui::SidePanel::left("servers")
+                .frame(egui::Frame::NONE.fill(BASE).stroke((1., EDGE)))
+                .default_width(284.)
+                .width_range(190. ..=520.)
+                .resizable(true)
+                .show(ctx, |ui| self.servers(ui));
+        }
+        let s = &mut self.sessions[self.active];
+        let title = s
+            .queue
+            .as_ref()
+            .map_or_else(|| "Queues".to_string(), |q| short(q).to_owned());
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "{title} at {} (MSMQ) - VitoExplorer VE",
+            computer(&s.host)
+        )));
+        if std::mem::take(&mut s.rebuild) {
+            self.dock = layout(s.tabs.len(), self.show_body)
+        }
+        if let Some(indices) = self.dock.find_tab(&Pane::Messages(s.tab)) {
+            self.dock.set_active_tab(indices)
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(BASE))
+            .show(ctx, |ui| {
+                DockArea::new(&mut self.dock)
+                    .style(dock_style(ui))
+                    .show_leaf_close_all_buttons(false)
+                    .show_leaf_collapse_buttons(false)
+                    .draggable_tabs(false)
+                    .show_inside(ui, s);
+            });
+        if !self.connect {
+            s.modal(ctx)
+        }
+        self.connect_dialog(ctx);
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.draw(ctx);
+        if self.smoke {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+impl Session {
+    fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 9.;
+            ui.label(match self.tx {
+                Some(true) => "MSMQ - Transactional",
+                Some(false) => "MSMQ - Nontransactional",
+                None => "MSMQ",
+            });
+            ui.separator();
+            ui.label(format!(
+                "{}/{} message(s)",
+                self.selected.len(),
+                self.rows.len()
+            ));
+            if !self.loaded.is_empty() {
+                ui.separator();
+                ui.label(format!("Messages loaded on: {} UTC", self.loaded));
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    self.host == "." && !self.busy && self.dialog.is_none(),
+                    egui::Checkbox::new(&mut self.read_only, "Read-only"),
+                )
+                .changed()
+            {
+                self.protect();
+            }
+            if self.busy {
+                ui.spinner();
+                if self.bulk {
+                    ui.label(format!("Sent {}", self.worker.progress.sent()));
+                    if ui.button("Stop").clicked() {
+                        self.worker.progress.cancel()
+                    }
+                    ui.ctx().request_repaint_after(Duration::from_millis(120));
+                }
+            }
+            if !self.diagnostics.is_empty() {
+                ui.colored_label(Color32::GOLD, "Details")
+                    .on_hover_text(&self.diagnostics);
+            }
+            ui.add(egui::Label::new(&self.status).truncate())
+                .on_hover_text(&self.status);
+        });
+    }
+    fn tree(&mut self, ui: &mut Ui) {
+        for (group, title) in [
+            ("Outgoing", "Outgoing Queues"),
+            ("Public", "Public Queues"),
+            ("Private", "Private Queues"),
+            ("System", "System Queues"),
+            ("Journal", "Journals"),
+        ] {
+            if group == "Public"
+                && !self.entries.iter().any(|e| e.group == group)
+                && self.diagnostics.contains("Public:")
+            {
+                continue;
+            }
+            let id = ui.make_persistent_id((&self.host, group));
+            let header = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                id,
+                group == "Private",
+            )
+            .show_header(ui, |ui| {
+                glyph(ui, Icon::Folder);
+                let r = ui.selectable_label(
+                    self.queue.is_none() && self.group.as_deref() == Some(group),
+                    title,
+                );
+                if r.clicked() || r.middle_clicked() {
+                    self.open(
+                        None,
+                        Some(group.into()),
+                        r.middle_clicked() || ui.input(|i| i.modifiers.ctrl),
+                    );
+                }
+                r.context_menu(|ui| {
+                    if item(ui, "Open in New Tab", "", true) {
+                        self.open(None, Some(group.into()), true)
+                    }
+                    if item(
+                        ui,
+                        "New Queue…",
+                        "Ctrl+Q",
+                        !self.read_only && matches!(group, "Private" | "Public"),
+                    ) {
+                        self.new_queue(group == "Private")
+                    }
+                    if item(ui, "Refresh", "F5", true) {
+                        self.refresh()
+                    }
+                });
+            });
+            header.body(|ui| {
+                for i in 0..self.entries.len() {
+                    let e = &self.entries[i];
+                    if e.group != group {
+                        continue;
+                    }
+                    let q = e.queue.clone();
+                    let cnt = e.stats.map_or("?".into(), |v| v.0.to_string());
+                    let text = RichText::new(format!("{} ({cnt})", short(&q)));
+                    let text = if self.changed.contains(&q.format)
+                        && self.last_refresh.elapsed().as_secs() < 2
+                    {
+                        text.color(GREEN)
+                    } else {
+                        text
+                    };
+                    let r = ui
+                        .horizontal(|ui| {
+                            glyph(ui, Icon::Queue);
+                            ui.selectable_label(self.queue.as_ref() == Some(&q), text)
+                        })
+                        .inner
+                        .on_hover_text(format!(
+                            "{}\n{}",
+                            q.name,
+                            e.stats.map_or(e.error.clone(), |s| grid::human(s.1))
+                        ));
+                    if group == "Outgoing" {
+                        if r.clicked() {
+                            self.open(None, Some(group.into()), false);
+                            self.queue_filter = q.name;
+                        }
+                        continue;
+                    }
+                    if r.clicked() || r.middle_clicked() {
+                        self.open(
+                            Some(q.clone()),
+                            None,
+                            r.middle_clicked() || ui.input(|i| i.modifiers.ctrl),
+                        );
+                    }
+                    r.context_menu(|ui| self.queue_menu(ui, Some(q.clone())));
+                    self.drop_target(ui, &r, q);
+                }
+            });
+        }
+    }
+    pub(super) fn drop_target(&mut self, ui: &Ui, r: &egui::Response, q: Queue) {
+        if let Some(payload) = r.dnd_release_payload::<Transfer>()
+            && self.can_write()
+            && self.queue.as_ref() == Some(&payload.source)
+            && q.writable().is_ok()
+        {
+            self.dispatch(Job::Review(Request {
+                queue: payload.source.clone(),
+                selection: payload.rows.clone(),
+                action: if ui.input(|i| i.modifiers.ctrl) {
+                    Action::Copy(q)
+                } else {
+                    Action::Move(q)
+                },
+            }));
+        }
+    }
+    pub(super) fn filtered_queues(&self) -> Vec<Entry> {
+        let mut rows: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                self.group.as_deref().is_none_or(|g| e.group == g)
+                    && grid::matches(&e.queue.name, &self.queue_filter, None)
+            })
+            .cloned()
+            .collect();
+        if let Some((c, desc)) = self.queue_sort {
+            match c {
+                0 => rows.sort_by_cached_key(|e| e.queue.name.to_lowercase()),
+                1 => rows.sort_by_key(|e| e.group),
+                2 => rows.sort_by_key(|e| e.stats.map(|s| s.0)),
+                _ => rows.sort_by_key(|e| e.stats.map(|s| s.1)),
+            }
+            if desc {
+                rows.reverse()
+            }
+        }
+        rows
+    }
+    pub(super) fn marked_queue(&self) -> Option<Queue> {
+        self.queue_mark
+            .and_then(|i| self.filtered_queues().get(i).map(|e| e.queue.clone()))
+    }
+    pub(super) fn queue_list(&mut self, ui: &mut Ui) {
+        band().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if icon(ui, Icon::Refresh, "Refresh  F5", true) {
+                    self.refresh()
+                }
+                if icon(ui, Icon::New, "New Queue  Ctrl+Q", !self.read_only) {
+                    self.new_queue(self.group.as_deref() != Some("Public"))
+                }
+                if icon(
+                    ui,
+                    Icon::Save,
+                    "Export queue list to CSV",
+                    !self.entries.is_empty(),
+                ) {
+                    self.dispatch(Job::ExportQueues(self.filtered_queues()))
+                }
+                ui.separator();
+                interval(ui, &mut self.auto, &mut self.seconds);
+                ui.separator();
+                glyph(ui, Icon::Filter);
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.queue_filter)
+                            .hint_text("Filter queues")
+                            .desired_width(165.),
+                    )
+                    .changed()
+                {
+                    self.queue_mark = None
+                }
+            });
+        });
+        let list = self.filtered_queues();
+        if ui.is_enabled() && !ui.ctx().wants_keyboard_input() && !self.busy {
+            let key = |k| ui.input(|i| i.key_pressed(k));
+            if key(Key::F5) {
+                self.refresh()
+            }
+            if let Some(q) = self.marked_queue()
+                && !self.is_outgoing(&q)
+            {
+                if key(Key::Enter) {
+                    if ui.input(|i| i.modifiers.alt) {
+                        self.queue = Some(q.clone());
+                        self.dispatch(Job::Properties(q))
+                    } else {
+                        self.open(Some(q), None, false)
+                    }
+                } else if q.writable().is_ok()
+                    && !self.read_only
+                    && (key(Key::Delete) || key(Key::G) && ui.input(|i| i.modifiers.ctrl))
+                {
+                    self.dispatch(Job::Review(Request {
+                        queue: q,
+                        selection: vec![],
+                        action: if key(Key::Delete) {
+                            Action::DeleteQueue
+                        } else {
+                            Action::Purge
+                        },
+                    }));
+                }
+            }
+        }
+        if list.is_empty() {
+            ui.add_space(14.);
+            ui.label(if self.busy {
+                "Loading queues…"
+            } else {
+                "No queues to display."
+            });
+            if !self.diagnostics.is_empty() {
+                ui.label(&self.diagnostics);
+            }
+            return;
+        }
+        TableBuilder::new(ui)
+            .id_salt("queues")
+            .resizable(true)
+            .sense(egui::Sense::click())
+            .column(Column::remainder().at_least(155.).clip(true))
+            .column(Column::initial(95.))
+            .column(Column::initial(95.))
+            .column(Column::initial(100.))
+            .header(24., |mut row| {
+                for (i, label) in ["Name", "Type", "Messages", "Size"].iter().enumerate() {
+                    row.col(|ui| {
+                        if ui.button(*label).clicked() {
+                            self.queue_sort = Some((i, self.queue_sort == Some((i, false))));
+                            self.queue_mark = None;
+                        }
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(22., list.len(), |mut row| {
+                    let i = row.index();
+                    let e = &list[i];
+                    let q = e.queue.clone();
+                    row.set_selected(self.queue_mark == Some(i));
+                    row.col(|ui| {
+                        ui.horizontal(|ui| {
+                            glyph(ui, Icon::Queue);
+                            ui.label(short(&q));
+                        });
+                    });
+                    for v in [
+                        e.group.into(),
+                        e.stats.map_or("N/A".into(), |s| s.0.to_string()),
+                        e.stats.map_or("N/A".into(), |s| grid::human(s.1)),
+                    ] {
+                        row.col(|ui| {
+                            ui.label(v);
+                        });
+                    }
+                    let r = row
+                        .response()
+                        .on_hover_text(format!("{}\n{}", q.name, e.error));
+                    if r.clicked() || r.secondary_clicked() {
+                        self.queue_mark = Some(i)
+                    }
+                    if e.group == "Outgoing" {
+                        return;
+                    }
+                    if r.double_clicked() || r.middle_clicked() {
+                        self.open(Some(q.clone()), None, true)
+                    }
+                    r.context_menu(|ui| self.queue_menu(ui, Some(q.clone())));
+                })
+            });
+    }
+}
+impl TabViewer for Session {
+    type Tab = Pane;
+    fn id(&mut self, t: &mut Pane) -> egui::Id {
+        egui::Id::new((&self.host, *t))
+    }
+    fn title(&mut self, t: &mut Pane) -> egui::WidgetText {
+        match *t {
+            Pane::Inspector => RichText::new("Message Body (read-only)").strong().into(),
+            Pane::Messages(i) => {
+                let (q, group) = if i == self.tab {
+                    (self.queue.as_ref(), self.group.as_deref())
+                } else {
+                    let loc = self.tabs.get(i);
+                    (
+                        loc.and_then(|l| l.queue.as_ref()),
+                        loc.and_then(|l| l.group.as_deref()),
+                    )
+                };
+                format!(
+                    "{} at {} (MSMQ)",
+                    q.map_or(group.unwrap_or("Queues"), short),
+                    computer(&self.host)
+                )
+                .into()
+            }
+        }
+    }
+    fn scroll_bars(&self, _: &Pane) -> [bool; 2] {
+        [false, false]
+    }
+    fn is_closeable(&self, t: &Pane) -> bool {
+        matches!(t, Pane::Messages(_)) && !self.busy && self.dialog.is_none()
+    }
+    fn on_tab_button(&mut self, t: &mut Pane, r: &egui::Response) {
+        if r.clicked()
+            && let Pane::Messages(i) = *t
+        {
+            self.switch(i)
+        }
+    }
+    fn on_close(&mut self, t: &mut Pane) -> egui_dock::widgets::tab_viewer::OnCloseResponse {
+        if let Pane::Messages(i) = *t {
+            self.close(i)
+        }
+        egui_dock::widgets::tab_viewer::OnCloseResponse::Ignore
+    }
+    fn context_menu(
+        &mut self,
+        ui: &mut Ui,
+        t: &mut Pane,
+        _: egui_dock::SurfaceIndex,
+        _: NodeIndex,
+    ) {
+        if let Pane::Messages(i) = *t
+            && !self.busy
+            && self.dialog.is_none()
+        {
+            if item(ui, "Close", "Ctrl+W", true) {
+                self.close(i)
+            }
+            if item(ui, "Close All", "", true) {
+                self.tabs = vec![Location::default()];
+                self.activate(0);
+                self.rebuild = true;
+            }
+            if item(ui, "Close All But This", "", i < self.tabs.len()) {
+                self.remember();
+                self.tabs = vec![self.tabs[i].clone()];
+                self.activate(0);
+                self.rebuild = true;
+            }
+        }
+    }
+    fn ui(&mut self, ui: &mut Ui, t: &mut Pane) {
+        ui.add_enabled_ui(!self.busy && self.dialog.is_none(), |ui| match *t {
+            Pane::Messages(i) => {
+                if i != self.tab && !self.rebuild {
+                    self.switch(i)
+                }
+                if i == self.tab {
+                    if self.queue.is_some() {
+                        self.table(ui)
+                    } else {
+                        self.queue_list(ui)
+                    }
+                }
+            }
+            Pane::Inspector => self.inspect(ui),
+        });
+    }
+}
