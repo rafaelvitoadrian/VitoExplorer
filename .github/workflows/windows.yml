@@ -1,0 +1,33 @@
+name: Windows MSMQ
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Stable MSVC
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
+          rustup default stable-x86_64-pc-windows-msvc
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Enable MSMQ on the disposable runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $result = Install-WindowsFeature MSMQ-Server
+          if (!$result.Success -or $result.RestartNeeded -eq 'Yes') { throw "MSMQ requires a prepared runner" }
+          Start-Service MSMQ
+          Get-Service MSMQ
+      - run: cargo test --locked --workspace
+      - run: cargo test --locked -p msmq-sys --test live -- --ignored --test-threads=1

@@ -1,6 +1,6 @@
 # VitoExplorer VE — inventaris MSMQ dan kriteria penerimaan
 
-**Fase 0 · 14 Desember 2026 · menunggu persetujuan.** Sasaran produk adalah pengelolaan Microsoft Message Queuing di Windows x64. Seluruh kemampuan VE di bawah masih berupa persyaratan atau usulan. Belum ada fitur aplikasi yang lulus uji.
+**Implementasi bertahap · catatan uji di akhir dokumen.** Sasaran produk adalah pengelolaan Microsoft Message Queuing di Windows x64. Tabel memuat persyaratan dan usulan. Kelulusan aplikasi memerlukan verifikasi Windows.
 
 ## Cara membaca hasil riset
 
@@ -169,7 +169,7 @@ Semua baris berikut adalah kriteria penerimaan dari U. Status eksekusi aplikasi,
 ## Checklist fase
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.
-- [ ] Persetujuan pemilik untuk lanjut, termasuk kebijakan T01–T05 dan bentuk EXE pada V10.
+- [x] Persetujuan melanjutkan setelah Fase 0. Build EXE hanya melalui Windows runner GitHub.
 - [ ] Fase 1 — msmq-sys dan uji Windows.
 - [ ] Fase 2 — msmq-core dan mock positif/negatif.
 - [ ] Fase 3 — UI P0 dan pengujian integrasi MSMQ.
@@ -184,6 +184,10 @@ Setiap fase memerlukan hasil uji aktual, pembaruan checklist dan commit. Bukti d
 - Lulus — SHA-256, ukuran unggahan, format dan ID bukti cocok dengan catatan inspeksi statis.
 - Keterbatasan — tool MCP REA tidak muncul langsung di sesi ini. Pemeriksaan registrasi `rea doctor --client codex` melaporkan `config_drift` (exit 1). Inspeksi statis di atas berhasil melalui CLI.
 - Belum dijalankan — QueueExplorer di Windows, uji Rust, MSMQ asli, GitHub Actions, pembuatan installer dan rilis. Belum ada kode produk pada fase ini.
+
+### Fase 1 · catatan verifikasi
+
+Dua uji portabel lulus di Linux. Clippy target x86_64-pc-windows-msvc dengan -D warnings lulus setelah perbaikan collapsible_if. Dua uji live ditulis untuk rollback/commit dan peek Unicode, body besar, purge, queue hilang. Eksekusi MSMQ asli masih menunggu Windows. Hanya tes berprefix test_ve_ yang memiliki fixture.
 
 <!-- refs -->
 

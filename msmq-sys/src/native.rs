@@ -1,0 +1,556 @@
+use super::*;
+use std::{mem::ManuallyDrop, ptr};
+use windows::{
+    Win32::{
+        Foundation::HANDLE,
+        System::{
+            Com::StructuredStorage::{
+                CAUB, PROPVARIANT as Value, PROPVARIANT_0, PROPVARIANT_0_0,
+                PROPVARIANT_0_0_0 as Data,
+            },
+            DistributedTransactionCoordinator::ITransaction,
+            MessageQueuing::*,
+            Variant::*,
+        },
+    },
+    core::{HRESULT, HSTRING, PCWSTR, PWSTR},
+};
+
+impl From<windows::core::Error> for Error {
+    fn from(e: windows::core::Error) -> Self {
+        Self::Native(e.message(), e.code().0)
+    }
+}
+fn wide(s: &str) -> Result<HSTRING> {
+    if s.contains('\0') {
+        return Err(Error::Invalid("NUL dalam nama"));
+    }
+    Ok(HSTRING::from(s))
+}
+fn val(vt: VARENUM, data: Data) -> Value {
+    Value {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt,
+                Anonymous: data,
+                ..Default::default()
+            }),
+        },
+    }
+}
+fn number(x: u32) -> Value {
+    val(VT_UI4, Data { ulVal: x })
+}
+fn byte(x: u8) -> Value {
+    val(VT_UI1, Data { bVal: x })
+}
+fn bytes(b: &mut [u8]) -> Value {
+    val(
+        VT_VECTOR | VT_UI1,
+        Data {
+            caub: CAUB {
+                cElems: b.len() as u32,
+                pElems: b.as_mut_ptr(),
+            },
+        },
+    )
+}
+fn string(b: &mut [u16]) -> Value {
+    val(
+        VT_LPWSTR,
+        Data {
+            pwszVal: PWSTR(b.as_mut_ptr()),
+        },
+    )
+}
+fn utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn null() -> Value {
+    val(VT_NULL, Data::default())
+}
+
+// Only VT_NULL output slots belong to MSMQ. All input and receive buffers
+// remain owned by Rust through the synchronous call. Never PropVariantClear them.
+struct Props {
+    ids: Vec<u32>,
+    values: Vec<Value>,
+    status: Vec<HRESULT>,
+    allocated: Vec<usize>,
+}
+impl Props {
+    fn new(fields: impl IntoIterator<Item = (u32, Value)>) -> Self {
+        let (ids, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+        let allocated = values
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| unsafe { (v.Anonymous.Anonymous.vt == VT_NULL).then_some(i) })
+            .collect();
+        Self {
+            status: vec![HRESULT(0); ids.len()],
+            ids,
+            values,
+            allocated,
+        }
+    }
+    fn check(&self) -> Result<()> {
+        for code in &self.status {
+            code.ok()?;
+        }
+        Ok(())
+    }
+    fn get(&self, id: u32, tag: VARENUM) -> Result<&Data> {
+        let i = self
+            .ids
+            .iter()
+            .position(|x| *x == id)
+            .ok_or(Error::Invalid("Properti tidak diminta"))?;
+        // Every value is initialized before entering MSMQ. Check the discriminant
+        // before accessing the corresponding data union in the typed readers.
+        let field = unsafe { &*self.values[i].Anonymous.Anonymous };
+        if field.vt != tag {
+            return Err(Error::Invalid("Tipe properti MSMQ tidak sesuai"));
+        }
+        Ok(&field.Anonymous)
+    }
+    fn u32(&self, id: u32) -> Result<u32> {
+        unsafe { Ok(self.get(id, VT_UI4)?.ulVal) }
+    }
+    fn u8(&self, id: u32) -> Result<u8> {
+        unsafe { Ok(self.get(id, VT_UI1)?.bVal) }
+    }
+    fn text(&self, id: u32) -> Result<String> {
+        let p = unsafe { self.get(id, VT_LPWSTR)?.pwszVal };
+        if p.is_null() {
+            return Ok(String::new());
+        }
+        unsafe {
+            p.to_string()
+                .map_err(|_| Error::Invalid("UTF-16 tidak valid"))
+        }
+    }
+    fn msg(&mut self) -> MQMSGPROPS {
+        MQMSGPROPS {
+            cProp: self.ids.len() as u32,
+            aPropID: self.ids.as_mut_ptr(),
+            aPropVar: self.values.as_mut_ptr(),
+            aStatus: self.status.as_mut_ptr(),
+        }
+    }
+    fn queue(&mut self) -> MQQUEUEPROPS {
+        MQQUEUEPROPS {
+            cProp: self.ids.len() as u32,
+            aPropID: self.ids.as_mut_ptr(),
+            aPropVar: self.values.as_mut_ptr(),
+            aStatus: self.status.as_mut_ptr(),
+        }
+    }
+}
+impl Drop for Props {
+    fn drop(&mut self) {
+        for &i in &self.allocated {
+            // The output allocator for MQGetQueueProperties, MQLocateNext and
+            // MQMgmtGetInfo is MQFreeMemory, including each member of a string vector.
+            unsafe {
+                let field = &*self.values[i].Anonymous.Anonymous;
+                let data = &field.Anonymous;
+                let addr: *mut std::ffi::c_void = match field.vt {
+                    VT_LPWSTR => data.pwszVal.0.cast(),
+                    VT_CLSID => data.puuid.cast(),
+                    tag if tag == VT_VECTOR | VT_LPWSTR => {
+                        let list = data.calpwstr;
+                        if list.pElems.is_null() {
+                            continue;
+                        }
+                        for n in 0..list.cElems as usize {
+                            let s = *list.pElems.add(n);
+                            if !s.is_null() {
+                                MQFreeMemory(s.0.cast())
+                            }
+                        }
+                        list.pElems.cast()
+                    }
+                    _ => continue,
+                };
+                if !addr.is_null() {
+                    MQFreeMemory(addr)
+                }
+            }
+        }
+    }
+}
+
+fn management(host: &str, object: &str, ids: &[u32]) -> Result<Props> {
+    let host = wide(host)?;
+    let mut fields = Props::new(ids.iter().map(|&id| (id, null())));
+    let mut p = MQMGMTPROPS {
+        cProp: ids.len() as u32,
+        aPropID: fields.ids.as_mut_ptr(),
+        aPropVar: fields.values.as_mut_ptr(),
+        aStatus: ptr::null_mut(),
+    };
+    let computer = if host == "." {
+        PCWSTR::null()
+    } else {
+        PCWSTR(host.as_ptr())
+    };
+    unsafe { MQMgmtGetInfo(computer, &wide(object)?, &mut p)? }
+    Ok(fields)
+}
+pub fn stats(host: &str, format: &str) -> Result<(u32, u32)> {
+    let f = management(
+        host,
+        &format!("QUEUE={format}"),
+        &[
+            PROPID_MGMT_QUEUE_MESSAGE_COUNT,
+            PROPID_MGMT_QUEUE_BYTES_IN_QUEUE,
+        ],
+    )?;
+    Ok((
+        f.u32(PROPID_MGMT_QUEUE_MESSAGE_COUNT)?,
+        f.u32(PROPID_MGMT_QUEUE_BYTES_IN_QUEUE)?,
+    ))
+}
+pub fn private_queues(host: &str) -> Result<Vec<String>> {
+    let f = management(host, "MACHINE", &[PROPID_MGMT_MSMQ_PRIVATEQ])?;
+    let list = unsafe {
+        f.get(PROPID_MGMT_MSMQ_PRIVATEQ, VT_VECTOR | VT_LPWSTR)?
+            .calpwstr
+    };
+    let mut names = Vec::new();
+    if list.pElems.is_null() {
+        return Ok(names);
+    }
+    for i in 0..list.cElems as usize {
+        let name = unsafe { (*list.pElems.add(i)).to_string() }
+            .map_err(|_| Error::Invalid("Nama queue tidak valid"))?;
+        names.push(name);
+    }
+    Ok(names)
+}
+struct Directory(HANDLE);
+impl Drop for Directory {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MQLocateEnd(self.0);
+        }
+    }
+}
+pub fn public_queues(host: &str) -> Result<Vec<String>> {
+    let mut id = PROPID_Q_PATHNAME;
+    let columns = MQCOLUMNSET {
+        cCol: 1,
+        aCol: &mut id,
+    };
+    let query = Directory(unsafe { MQLocateBegin(PCWSTR::null(), None, &columns, ptr::null())? });
+    let mut paths = Vec::new();
+    loop {
+        let mut field = Props::new([(id, null())]);
+        let mut n = 1;
+        unsafe { MQLocateNext(query.0, &mut n, field.values.as_mut_ptr())? }
+        if n == 0 {
+            break;
+        }
+        let path = field.text(id)?;
+        if path
+            .split('\\')
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case(host))
+        {
+            paths.push(path)
+        }
+    }
+    Ok(paths)
+}
+pub fn format_name(path: &str) -> Result<String> {
+    let mut buf = [0; 1024];
+    let mut len = buf.len() as u32;
+    unsafe { MQPathNameToFormatName(&wide(path)?, PWSTR(buf.as_mut_ptr()), &mut len)? }
+    decode(&buf)
+}
+fn decode(buf: &[u16]) -> Result<String> {
+    String::from_utf16(buf.split(|v| *v == 0).next().unwrap_or_default())
+        .map_err(|_| Error::Invalid("UTF-16 tidak valid"))
+}
+pub fn create(path: &str, transactional: bool) -> Result<String> {
+    let mut name = utf16(path);
+    let mut fields = Props::new([
+        (PROPID_Q_PATHNAME, string(&mut name)),
+        (PROPID_Q_TRANSACTION, byte(transactional.into())),
+    ]);
+    let mut buf = [0; 1024];
+    let mut len = buf.len() as u32;
+    unsafe {
+        MQCreateQueue(
+            None,
+            &mut fields.queue(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )?
+    }
+    fields.check()?;
+    decode(&buf)
+}
+pub fn settings(format: &str) -> Result<Settings> {
+    let mut f = Props::new(
+        [
+            PROPID_Q_LABEL,
+            PROPID_Q_TRANSACTION,
+            PROPID_Q_QUOTA,
+            PROPID_Q_JOURNAL,
+        ]
+        .map(|id| (id, null())),
+    );
+    unsafe { MQGetQueueProperties(&wide(format)?, &mut f.queue())? }
+    f.check()?;
+    Ok(Settings {
+        label: f.text(PROPID_Q_LABEL)?,
+        transactional: f.u8(PROPID_Q_TRANSACTION)? != 0,
+        quota_kb: f.u32(PROPID_Q_QUOTA)?,
+        journal: f.u8(PROPID_Q_JOURNAL)? != 0,
+    })
+}
+pub fn configure(format: &str, s: &Settings) -> Result<()> {
+    if s.label.contains('\0') || s.label.encode_utf16().count() > 124 {
+        return Err(Error::Invalid("Label queue tidak valid"));
+    }
+    let mut label = utf16(&s.label);
+    let mut f = Props::new([
+        (PROPID_Q_LABEL, string(&mut label)),
+        (PROPID_Q_QUOTA, number(s.quota_kb)),
+        (PROPID_Q_JOURNAL, byte(s.journal.into())),
+    ]);
+    unsafe { MQSetQueueProperties(&wide(format)?, &mut f.queue())? }
+    f.check()
+}
+pub fn delete(format: &str) -> Result<()> {
+    unsafe { MQDeleteQueue(&wide(format)?)? }
+    Ok(())
+}
+struct Queue(isize);
+impl Queue {
+    fn open(format: &str, access: MQACCESS) -> Result<Self> {
+        Ok(Self(unsafe {
+            MQOpenQueue(&wide(format)?, access.0 as u32, MQ_DENY_NONE.0 as u32)?
+        }))
+    }
+}
+impl Drop for Queue {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MQCloseQueue(self.0);
+        }
+    }
+}
+pub fn purge(format: &str) -> Result<()> {
+    let q = Queue::open(format, MQ_RECEIVE_ACCESS)?;
+    unsafe { MQPurgeQueue(q.0)? }
+    Ok(())
+}
+pub struct Cursor {
+    queue: Queue,
+    handle: HANDLE,
+    started: bool,
+}
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MQCloseCursor(self.handle);
+        }
+    }
+}
+impl Cursor {
+    pub fn open(format: &str) -> Result<Self> {
+        let queue = Queue::open(format, MQ_PEEK_ACCESS)?;
+        let handle = unsafe { MQCreateCursor(queue.0)? };
+        Ok(Self {
+            queue,
+            handle,
+            started: false,
+        })
+    }
+    pub fn page(&mut self, limit: usize) -> Result<Vec<Header>> {
+        let mut rows = Vec::new();
+        for _ in 0..limit.min(1000) {
+            let mut label = [0u16; 251];
+            let mut id = [0; 20];
+            let mut correlation = [0; 20];
+            let mut f = Props::new([
+                (PROPID_M_MSGID, bytes(&mut id)),
+                (PROPID_M_CORRELATIONID, bytes(&mut correlation)),
+                (PROPID_M_LOOKUPID, val(VT_UI8, Data::default())),
+                (PROPID_M_LABEL, string(&mut label)),
+                (PROPID_M_LABEL_LEN, number(251)),
+                (PROPID_M_BODY_SIZE, number(0)),
+                (PROPID_M_EXTENSION_LEN, number(0)),
+                (PROPID_M_BODY_TYPE, number(0)),
+                (PROPID_M_APPSPECIFIC, number(0)),
+                (PROPID_M_PRIORITY, byte(0)),
+                (PROPID_M_DELIVERY, byte(0)),
+                (PROPID_M_CLASS, val(VT_UI2, Data::default())),
+                (PROPID_M_SENTTIME, number(0)),
+                (PROPID_M_ARRIVEDTIME, number(0)),
+            ]);
+            let action = if self.started {
+                MQ_ACTION_PEEK_NEXT
+            } else {
+                MQ_ACTION_PEEK_CURRENT
+            };
+            let result = unsafe {
+                MQReceiveMessage(
+                    self.queue.0,
+                    0,
+                    action,
+                    Some(&mut f.msg()),
+                    None,
+                    None,
+                    Some(self.handle),
+                    None,
+                )
+            };
+            if let Err(e) = result {
+                if e.code().0 == MQ_ERROR_IO_TIMEOUT.0 {
+                    break;
+                }
+                return Err(e.into());
+            }
+            self.started = true;
+            f.check()?;
+            rows.push(Header {
+                key: Key {
+                    lookup: unsafe { f.get(PROPID_M_LOOKUPID, VT_UI8)?.uhVal },
+                    id,
+                },
+                label: decode(&label)?,
+                size: f.u32(PROPID_M_BODY_SIZE)?,
+                extension_size: f.u32(PROPID_M_EXTENSION_LEN)?,
+                body_type: f.u32(PROPID_M_BODY_TYPE)?,
+                app_specific: f.u32(PROPID_M_APPSPECIFIC)?,
+                sent: f.u32(PROPID_M_SENTTIME)?,
+                arrived: f.u32(PROPID_M_ARRIVEDTIME)?,
+                priority: f.u8(PROPID_M_PRIORITY)?,
+                delivery: f.u8(PROPID_M_DELIVERY)?,
+                correlation,
+                class: unsafe { f.get(PROPID_M_CLASS, VT_UI2)?.uiVal },
+            });
+        }
+        Ok(rows)
+    }
+}
+
+pub struct Transaction(Option<ITransaction>);
+impl Transaction {
+    pub fn begin() -> Result<Self> {
+        Ok(Self(Some(unsafe { MQBeginTransaction()? })))
+    }
+    pub fn commit(mut self) -> Result<()> {
+        let tx = self.0.take().expect("active transaction");
+        unsafe { tx.Commit(false, 0, 0) }.map_err(|e| Error::Uncertain(e.to_string()))
+    }
+}
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            unsafe {
+                let _ = tx.Abort(ptr::null(), false, false);
+            }
+        }
+    }
+}
+fn lookup(
+    q: &Queue,
+    key: Key,
+    action: u32,
+    fields: &mut Props,
+    tx: Option<&Transaction>,
+) -> Result<()> {
+    unsafe {
+        MQReceiveMessageByLookupId(
+            q.0,
+            key.lookup,
+            action,
+            Some(&mut fields.msg()),
+            None,
+            None,
+            tx.and_then(|t| t.0.as_ref()),
+        )?
+    }
+    fields.check()
+}
+pub fn peek(format: &str, h: &Header) -> Result<Message> {
+    let q = Queue::open(format, MQ_PEEK_ACCESS)?;
+    let mut sizes = (h.size, h.extension_size);
+    for _ in 0..2 {
+        if sizes.0.saturating_add(sizes.1) > 4 * 1024 * 1024 {
+            return Err(Error::Invalid("Pesan terlalu besar"));
+        }
+        let mut body = vec![0; sizes.0.max(1) as usize];
+        let mut extension = vec![0; sizes.1.max(1) as usize];
+        let mut id = [0; 20];
+        let mut f = Props::new([
+            (PROPID_M_MSGID, bytes(&mut id)),
+            (PROPID_M_BODY, bytes(&mut body)),
+            (PROPID_M_BODY_SIZE, number(0)),
+            (PROPID_M_EXTENSION, bytes(&mut extension)),
+            (PROPID_M_EXTENSION_LEN, number(0)),
+        ]);
+        let result = lookup(&q, h.key, MQ_LOOKUP_PEEK_CURRENT, &mut f, None);
+        sizes = (f.u32(PROPID_M_BODY_SIZE)?, f.u32(PROPID_M_EXTENSION_LEN)?);
+        if matches!(&result,Err(Error::Native(_,code)) if *code==MQ_ERROR_BUFFER_OVERFLOW.0) {
+            continue;
+        }
+        result?;
+        if id != h.key.id || sizes.0 as usize > body.len() || sizes.1 as usize > extension.len() {
+            return Err(Error::Invalid("Pesan berubah, muat ulang"));
+        }
+        body.truncate(sizes.0 as usize);
+        extension.truncate(sizes.1 as usize);
+        let mut header = h.clone();
+        (header.size, header.extension_size) = sizes;
+        return Ok(Message {
+            header,
+            body,
+            extension,
+        });
+    }
+    Err(Error::Invalid("Ukuran body atau extension berubah"))
+}
+pub fn remove(format: &str, key: Key, tx: Option<&Transaction>) -> Result<()> {
+    let q = Queue::open(format, MQ_RECEIVE_ACCESS)?;
+    let mut id = [0; 20];
+    let mut f = Props::new([(PROPID_M_MSGID, bytes(&mut id))]);
+    lookup(&q, key, MQ_LOOKUP_PEEK_CURRENT, &mut f, None)?;
+    if id != key.id {
+        return Err(Error::Invalid("ID pesan berubah"));
+    }
+    lookup(&q, key, MQ_LOOKUP_RECEIVE_CURRENT, &mut f, tx)
+}
+pub fn send(format: &str, msg: &Message, tx: Option<&Transaction>) -> Result<[u8; 20]> {
+    msg.validate()?;
+    let q = Queue::open(format, MQ_SEND_ACCESS)?;
+    let mut id = [0; 20];
+    let h = &msg.header;
+    let mut label = utf16(&h.label);
+    let mut correlation = h.correlation;
+    let mut body = msg.body.clone();
+    let mut extension = msg.extension.clone();
+    let mut values = vec![
+        (PROPID_M_LABEL, string(&mut label)),
+        (PROPID_M_BODY_TYPE, number(h.body_type)),
+        (PROPID_M_APPSPECIFIC, number(h.app_specific)),
+        (PROPID_M_MSGID, bytes(&mut id)),
+        (PROPID_M_CORRELATIONID, bytes(&mut correlation)),
+        (PROPID_M_PRIORITY, byte(h.priority)),
+        (PROPID_M_DELIVERY, byte(h.delivery)),
+    ];
+    if !body.is_empty() {
+        values.push((PROPID_M_BODY, bytes(&mut body)))
+    }
+    if !extension.is_empty() {
+        values.push((PROPID_M_EXTENSION, bytes(&mut extension)))
+    }
+    let mut f = Props::new(values);
+    unsafe { MQSendMessage(q.0, &f.msg(), tx.and_then(|t| t.0.as_ref()))? }
+    f.check()?;
+    Ok(id)
+}
