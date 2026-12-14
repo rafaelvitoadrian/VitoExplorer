@@ -18,6 +18,7 @@ impl Fixture {
         let name = format!("test_ve_{}_{stamp}_{suffix}", std::process::id());
         let path = path(".", &name, true).unwrap();
         let format = create(&path, tx).expect("create exclusive test queue");
+        println!("created {path}");
         Self { path, format }
     }
     fn check(&self) {
@@ -45,10 +46,10 @@ impl Drop for Fixture {
         if self.path.starts_with(r".\PRIVATE$\test_ve_")
             && format_name(&self.path).is_ok_and(|s| s == self.format)
         {
-            if let Err(e) = delete(&self.format)
-                && !thread::panicking()
-            {
-                panic!("cleanup {}: {e}", self.path)
+            match delete(&self.format) {
+                Ok(()) => println!("deleted {}", self.path),
+                Err(e) if thread::panicking() => eprintln!("cleanup {}: {e}", self.path),
+                Err(e) => panic!("cleanup {}: {e}", self.path),
             }
         } else if !thread::panicking() {
             panic!("fixture ownership changed")

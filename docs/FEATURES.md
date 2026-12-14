@@ -209,6 +209,12 @@ Empat belas uji core dan dua uji sys lulus. Clippy MSVC lulus setelah tipe chann
 
 Rust stable 1.100.1 di Linux. cargo fmt --all --check lulus. cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings lulus. cargo test --locked --workspace menghasilkan 18 uji core dan 2 uji sys lulus dengan 0 gagal. actionlint 1.7.12 lulus. Lima uji Windows masih BELUM TERVERIFIKASI, mencakup Unicode dan body besar, purge dan queue hilang, transaksi, akses ditolak, paging 100.001 pesan dan host tidak tersedia. Workflow Windows dirancang untuk menguji pemasangan dan peluncuran, lalu merilis satu installer VitoExplorer-VE-Setup-x64.exe lewat tag v0.1.0. Pada pemeriksaan lokal awal, build, pengujian UI dan rilis masih menunggu runner GitHub Windows. Remote dan system queue masih hanya-baca. Uji host tidak tersedia menggunakan domain .invalid. Pengujian pada jaringan AD nyata masih diperlukan.
 
+### Validasi di GitHub Actions
+
+Run `49302749369` pada `d00a4f5` gagal saat `live_acl_denies_peek` dengan `0xc0000374 STATUS_HEAP_CORRUPTION`. Format, Clippy dan unit test Windows lulus sebelum kegagalan tersebut. Perbaikan membungkus setiap PROPVARIANT dengan ManuallyDrop sejak konstruksi agar PropVariantClear tidak melepaskan buffer yang masih dimiliki Rust atau alokasi MSMQ. Ditambahkan uji regresi Windows serta log pembuatan dan penghapusan fixture. Setelah perbaikan, 20 uji lokal, fmt, Clippy MSVC dan actionlint lulus. Pengujian ulang Windows masih menunggu runner.
+
+Pemeriksaan ulang REA 7.1.0 setelah registrasi diperbarui menghasilkan `healthy=true` untuk Codex dan skill. Sesi stdio menggunakan perintah dari konfigurasi Codex berhasil melakukan inisialisasi dan menemukan 285 alat termasuk `inspect_artifact`.
+
 <!-- refs -->
 
 [ad]: <https://learn.microsoft.com/en-us/previous-versions/windows/desktop/msmq/ms705032(v=vs.85)>

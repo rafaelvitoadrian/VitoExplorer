@@ -5,8 +5,7 @@ use windows::{
         Foundation::HANDLE,
         System::{
             Com::StructuredStorage::{
-                CAUB, PROPVARIANT as Value, PROPVARIANT_0, PROPVARIANT_0_0,
-                PROPVARIANT_0_0_0 as Data,
+                CAUB, PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0 as Data,
             },
             DistributedTransactionCoordinator::ITransaction,
             MessageQueuing::*,
@@ -27,8 +26,12 @@ fn wide(s: &str) -> Result<HSTRING> {
     }
     Ok(HSTRING::from(s))
 }
+// windows-rs PROPVARIANT::drop uses PropVariantClear, which cannot free
+// borrowed Rust buffers or MQFreeMemory outputs. Suppress it from construction
+// onward, including temporaries. ManuallyDrop has the same ABI as PROPVARIANT.
+type Value = ManuallyDrop<PROPVARIANT>;
 fn val(vt: VARENUM, data: Data) -> Value {
-    Value {
+    ManuallyDrop::new(PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
                 vt,
@@ -36,7 +39,7 @@ fn val(vt: VARENUM, data: Data) -> Value {
                 ..Default::default()
             }),
         },
-    }
+    })
 }
 fn number(x: u32) -> Value {
     val(VT_UI4, Data { ulVal: x })
@@ -133,7 +136,7 @@ impl Props {
         MQMSGPROPS {
             cProp: self.ids.len() as u32,
             aPropID: self.ids.as_mut_ptr(),
-            aPropVar: self.values.as_mut_ptr(),
+            aPropVar: self.values.as_mut_ptr().cast(),
             aStatus: self.status.as_mut_ptr(),
         }
     }
@@ -141,7 +144,7 @@ impl Props {
         MQQUEUEPROPS {
             cProp: self.ids.len() as u32,
             aPropID: self.ids.as_mut_ptr(),
-            aPropVar: self.values.as_mut_ptr(),
+            aPropVar: self.values.as_mut_ptr().cast(),
             aStatus: self.status.as_mut_ptr(),
         }
     }
@@ -186,7 +189,7 @@ fn management(host: &str, object: &str, ids: &[u32]) -> Result<Props> {
     let mut p = MQMGMTPROPS {
         cProp: ids.len() as u32,
         aPropID: fields.ids.as_mut_ptr(),
-        aPropVar: fields.values.as_mut_ptr(),
+        aPropVar: fields.values.as_mut_ptr().cast(),
         aStatus: ptr::null_mut(),
     };
     let computer = if host == "." {
@@ -247,7 +250,7 @@ pub fn public_queues(host: &str) -> Result<Vec<String>> {
     loop {
         let mut field = Props::new([(id, null())]);
         let mut n = 1;
-        unsafe { MQLocateNext(query.0, &mut n, field.values.as_mut_ptr())? }
+        unsafe { MQLocateNext(query.0, &mut n, field.values.as_mut_ptr().cast())? }
         if n == 0 {
             break;
         }
@@ -658,4 +661,26 @@ pub fn change_permissions(format: &str, dacl: &str) -> Result<()> {
         MQSetQueueSecurity(&wide(format)?, DACL_SECURITY_INFORMATION, Some(descriptor))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn property_list_does_not_take_ownership_of_rust_buffers() {
+        assert!(!std::mem::needs_drop::<Value>());
+        let mut label = utf16("label");
+        let mut body = [1, 2, 3];
+        let mut f = Props::new([
+            (PROPID_M_LABEL, string(&mut label)),
+            (PROPID_M_BODY, bytes(&mut body)),
+        ]);
+        assert!(f.allocated.is_empty());
+        assert_eq!(f.msg().cProp, 2);
+        assert_eq!(f.text(PROPID_M_LABEL).unwrap(), "label");
+        drop(f);
+        assert_eq!(label, utf16("label"));
+        assert_eq!(body, [1, 2, 3]);
+    }
 }
