@@ -48,3 +48,14 @@ Untuk **Bulk Paste**, pilih pesan atau salin dahulu dengan Ctrl+C lalu buka tuju
 | `app` | Panel dock, tabel virtual dan worker per koneksi |
 
 [GitHub Actions](.github/workflows/windows.yml) memakai Rust stable MSVC di Windows Server 2022. Runner mengaktifkan MSMQ untuk tes integrasi pada queue sementara dengan awalan `test_ve_`. Tag `vX.Y.Z` harus cocok dengan versi workspace. Setelah pemeriksaan dan uji peluncuran lulus, job rilis mengunggah satu installer EXE. GitHub menyediakan arsip kode sumber secara otomatis.
+
+## Validasi deployment MSMQ
+
+Di mesin Windows yang tergabung dengan domain, jalankan probe Active Directory dengan akun yang memiliki akses baca directory. Probe remote memakai queue uji privat yang sudah tersedia dan tidak mengambil pesan dari antrean.
+
+```powershell
+cargo test --locked -p msmq-sys --test deployment verifies_active_directory_inventory -- --ignored --nocapture
+$env:VE_MSMQ_TEST_REMOTE_HOST = "msmq-test.example.com"
+$env:VE_MSMQ_TEST_REMOTE_QUEUE = "test_ve_read"
+cargo test --locked -p msmq-sys --test deployment verifies_remote_inventory_and_peek -- --ignored --nocapture
+```
