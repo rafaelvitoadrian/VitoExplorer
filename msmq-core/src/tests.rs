@@ -12,6 +12,12 @@ struct Mock {
     calls: RefCell<Vec<&'static str>>,
 }
 impl Backend for Mock {
+    fn permissions(&self, _: &Queue) -> mq::Result<String> {
+        Ok(String::from("D:"))
+    }
+    fn set_permissions(&self, _: &Queue, _: &str) -> mq::Result<()> {
+        unreachable!()
+    }
     type Tx = (Cell<u32>, Cell<u32>);
     fn begin(&self) -> mq::Result<Self::Tx> {
         self.calls.borrow_mut().push("begin");

@@ -55,6 +55,15 @@ enum Dialog {
         label: String,
         body: String,
     },
+    Edit {
+        label: String,
+        body: String,
+        keep: bool,
+    },
+    Acl {
+        before: String,
+        after: String,
+    },
     Props(Settings),
     Confirm(Box<Plan>),
 }
@@ -67,6 +76,9 @@ struct Session {
     queue: Option<Queue>,
     rows: Vec<Header>,
     page: usize,
+    filter: String,
+    expression: String,
+    values: Vec<String>,
     selected: BTreeSet<usize>,
     preview: Option<Box<Preview>>,
     view: usize,
@@ -88,6 +100,9 @@ impl Session {
             queue: None,
             rows: vec![],
             page: 0,
+            filter: String::new(),
+            expression: String::new(),
+            values: vec![],
             selected: BTreeSet::new(),
             preview: None,
             view: 0,
@@ -117,6 +132,8 @@ impl Session {
         self.selected.clear();
         self.preview = None;
         self.rows.clear();
+        self.values.clear();
+        self.filter.clear();
         self.page = 0;
     }
     fn load(&mut self, index: usize) {
@@ -131,6 +148,18 @@ impl Session {
             self.busy = false;
             match reply {
                 Err(e) => self.status = e,
+                Ok(Update::Notice(s)) => self.status = s,
+                Ok(Update::Values(v)) => {
+                    self.values = v;
+                    self.selected.clear();
+                    self.preview = None;
+                }
+                Ok(Update::Acl(before)) => {
+                    self.dialog = Some(Dialog::Acl {
+                        after: before.clone(),
+                        before,
+                    })
+                }
                 Ok(Update::Tree(entries, errors)) => {
                     self.entries = entries;
                     self.diagnostics = errors;
@@ -327,6 +356,99 @@ impl Session {
         ui.small(
             "Ctrl+klik untuk multi-select. Seret ke queue untuk pindah, Ctrl+seret untuk menyalin.",
         );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Simpan definisi").clicked() {
+                self.dispatch(Job::Export(q.clone(), vec![]))
+            }
+            if ui
+                .add_enabled(!self.selected.is_empty(), egui::Button::new("Simpan pesan"))
+                .clicked()
+            {
+                self.dispatch(Job::Export(q.clone(), self.selection()))
+            }
+            if ui
+                .add_enabled(self.can_write(), egui::Button::new("Muat arsip…"))
+                .on_hover_text("Terapkan definisi ke queue aktif atau kirim ulang isi arsip pesan")
+                .clicked()
+            {
+                self.dispatch(Job::Import(q.clone()))
+            }
+            if ui.button("Izin").clicked() {
+                self.dispatch(Job::Acl(q.clone()))
+            }
+            if ui
+                .add_enabled(
+                    self.can_write() && self.selected.len() == 1 && self.preview.is_some(),
+                    egui::Button::new("Edit dan kirim…"),
+                )
+                .clicked()
+                && let Some(p) = &self.preview
+            {
+                if let Ok(body) = std::str::from_utf8(&p.msg.body)
+                    && body.len() <= 65536
+                {
+                    self.dialog = Some(Dialog::Edit {
+                        label: p.msg.header.label.clone(),
+                        body: body.into(),
+                        keep: true,
+                    })
+                } else {
+                    self.status = "Editor hanya mendukung teks UTF-8 sampai 64 KiB".into()
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("Cari label, ID atau nilai di halaman")
+                        .desired_width(210.),
+                )
+                .changed()
+            {
+                self.selected.clear();
+                self.preview = None;
+            }
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.expression)
+                        .hint_text("XPath / JSONPath")
+                        .desired_width(145.),
+                )
+                .changed()
+            {
+                self.values.clear();
+                self.selected.clear();
+                self.preview = None;
+            }
+            if ui
+                .button("Hitung kolom")
+                .on_hover_text("Body UTF-8 hingga 64 KiB, hanya halaman ini")
+                .clicked()
+            {
+                self.dispatch(Job::Calculate(
+                    q.clone(),
+                    self.rows.clone(),
+                    self.expression.clone(),
+                ))
+            }
+        });
+        let filter = self.filter.to_lowercase();
+        let visible: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| {
+                (filter.is_empty()
+                    || h.label.to_lowercase().contains(&filter)
+                    || h.key.lookup.to_string().contains(&filter)
+                    || self
+                        .values
+                        .get(i)
+                        .is_some_and(|s| s.to_lowercase().contains(&filter)))
+                .then_some(i)
+            })
+            .collect();
         let mut clicked = None;
         TableBuilder::new(ui)
             .striped(true)
@@ -337,16 +459,17 @@ impl Session {
             .column(Column::initial(80.))
             .column(Column::initial(104.))
             .column(Column::initial(56.))
+            .column(Column::initial(85.).clip(true))
             .header(25., |mut row| {
-                for name in ["No.", "Label", "Byte", "Kirim (Unix)", "Prioritas"] {
+                for name in ["No.", "Label", "Byte", "Kirim (Unix)", "Prioritas", "Nilai"] {
                     row.col(|ui| {
                         ui.strong(name);
                     });
                 }
             })
             .body(|body| {
-                body.rows(25., self.rows.len(), |mut row| {
-                    let i = row.index();
+                body.rows(25., visible.len(), |mut row| {
+                    let i = visible[row.index()];
                     let h = &self.rows[i];
                     row.set_selected(self.selected.contains(&i));
                     for value in [
@@ -355,6 +478,7 @@ impl Session {
                         h.size.to_string(),
                         h.sent.to_string(),
                         h.priority.to_string(),
+                        self.values.get(i).cloned().unwrap_or_default(),
                     ] {
                         row.col(|ui| {
                             ui.label(value);
@@ -411,9 +535,24 @@ impl Session {
         egui::Modal::new(egui::Id::new("review")).show(ctx, |ui| {
             ui.set_width(450.);
             match &mut dialog {
+                Dialog::Edit { label, body, keep } => {
+                    ui.heading("Edit dan kirim ulang · UTF-8");
+                    ui.text_edit_singleline(label);
+                    ui.add(egui::TextEdit::multiline(body).desired_rows(10));
+                    ui.checkbox(keep, "Pertahankan asli (wajib untuk nontransactional)");
+                }
+                Dialog::Acl { before, after } => {
+                    ui.heading("Izin queue • DACL (SDDL)");
+                    ScrollArea::vertical().max_height(250.).show(ui, |ui| {
+                        ui.monospace(before.as_str());
+                        ui.add_enabled(!self.read_only, egui::TextEdit::multiline(after));
+                    });
+                }
                 Dialog::Confirm(p) => {
                     ui.heading("Tinjau operasi");
-                    ui.label(p.description());
+                    ScrollArea::vertical()
+                        .max_height(300.)
+                        .show(ui, |ui| ui.label(p.description()));
                 }
                 Dialog::Create { label, private, tx } => {
                     ui.heading("Buat queue");
@@ -458,6 +597,19 @@ impl Session {
             return;
         }
         match dialog {
+            Dialog::Acl { before, after } => self.review(Action::Permissions { before, after }),
+            Dialog::Edit { label, body, keep } => {
+                if let Some(p) = self.preview.take() {
+                    let mut msg = p.msg;
+                    msg.header.label = label;
+                    msg.body = body.into_bytes();
+                    self.review(if keep {
+                        Action::Send(msg)
+                    } else {
+                        Action::Replace(msg)
+                    })
+                }
+            }
             Dialog::Confirm(p) => self.dispatch(Job::Apply(*p)),
             Dialog::Props(s) => self.review(Action::Configure(s)),
             Dialog::Create { label, private, tx } => match mq::path(".", &label, private) {

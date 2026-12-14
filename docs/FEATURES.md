@@ -197,6 +197,10 @@ Tujuh uji mock dan dua uji pembungkus lulus, 0 gagal. Clippy Windows MSVC lulus.
 
 Clippy Windows MSVC lulus setelah perbaikan enum dan pembacaan UTF-16. Sembilan uji Linux lulus. UI dan dataset 100.000+ belum dijalankan. Implementasi awal membatasi remote serta system ke read-only dan perubahan ke queue aplikasi lokal. Statistik refresh 15 detik, tabel peek 500 baris per halaman. Batas preview 64 KiB body dan 16 KiB extension.
 
+### Fase 4 · catatan verifikasi
+
+Sebelas uji core dan dua uji sys lulus, termasuk round-trip arsip, penolakan file rusak, XPath namespace dan JSONPath. Clippy Windows MSVC lulus. Editor UTF-8 dan kolom kustom dibatasi 64 KiB per body. Filter dan satu kolom hasil bekerja per halaman. Definisi arsip diterapkan ke queue aktif dengan tipe transaksi sama. Izin memakai SDDL. Semua alur Windows belum dijalankan.
+
 <!-- refs -->
 
 [ad]: <https://learn.microsoft.com/en-us/previous-versions/windows/desktop/msmq/ms705032(v=vs.85)>

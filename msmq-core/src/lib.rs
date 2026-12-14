@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+pub mod archive;
+pub mod column;
 use msmq_sys as mq;
 pub use msmq_sys::{Header, Key, Message, Settings};
 use std::collections::HashSet;
@@ -40,6 +42,8 @@ impl Queue {
 }
 #[derive(Clone, Debug)]
 pub enum Action {
+    Restore(Vec<Message>),
+    Permissions { before: String, after: String },
     Purge,
     DeleteQueue,
     Configure(Settings),
@@ -69,7 +73,11 @@ impl Plan {
         let op = match &r.action {
             Action::Purge => format!("Purge seluruh {} pesan", self.count),
             Action::DeleteQueue => format!("Hapus queue beserta {} pesan", self.count),
-            Action::Configure(s) => format!("Ubah properti ke {s:?}"),
+            Action::Configure(s) => format!("Ubah properti dari {:?} ke {s:?}", self.source),
+            Action::Restore(items) => format!("Muat {} pesan dari file", items.len()),
+            Action::Permissions { before, after } => {
+                format!("Ubah DACL\nSemula: {before}\nMenjadi: {after}")
+            }
             Action::Delete => format!("Hapus {n} pesan"),
             Action::Copy(q) => format!("Salin {n} pesan ke {}", q.name),
             Action::Move(q) => format!("Pindahkan {n} pesan ke {}", q.name),
@@ -82,7 +90,11 @@ impl Plan {
         );
         if matches!(
             r.action,
-            Action::Move(_) | Action::Copy(_) | Action::Replace(_) | Action::Send(_)
+            Action::Move(_)
+                | Action::Copy(_)
+                | Action::Replace(_)
+                | Action::Send(_)
+                | Action::Restore(_)
         ) {
             description.push_str("\nMSMQ membuat Message ID dan lookup ID baru. Waktu kirim, tiba, pengirim dan urutan dapat berubah. Hanya body, extension, label, correlation ID, prioritas, delivery, body type dan AppSpecific disalin.");
         }
@@ -103,6 +115,8 @@ pub trait Backend {
     fn commit(&self, tx: Self::Tx) -> mq::Result<()>;
     fn settings(&self, q: &Queue) -> mq::Result<Settings>;
     fn count(&self, q: &Queue) -> mq::Result<u32>;
+    fn permissions(&self, q: &Queue) -> mq::Result<String>;
+    fn set_permissions(&self, q: &Queue, s: &str) -> mq::Result<()>;
     fn read(&self, q: &Queue, h: &Header) -> mq::Result<Message>;
     fn send(&self, q: &Queue, m: &Message, tx: Option<&Self::Tx>) -> mq::Result<[u8; 20]>;
     fn remove(&self, q: &Queue, key: Key, tx: Option<&Self::Tx>) -> mq::Result<()>;
@@ -116,6 +130,18 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
     q.writable()?;
     let source = b.settings(q)?;
     let target = match &request.action {
+        Action::Restore(items) => {
+            if items.is_empty() {
+                return Err(Error::Refused("Arsip kosong"));
+            }
+            for m in items {
+                m.validate()?
+            }
+            None
+        }
+        Action::Permissions { before, .. } if b.permissions(q)? != *before => {
+            return Err(Error::Refused("DACL berubah"));
+        }
         Action::Move(dest) | Action::Copy(dest) => {
             dest.writable()?;
             if q.format.eq_ignore_ascii_case(&dest.format) {
@@ -188,6 +214,7 @@ pub fn execute<B: Backend>(b: &B, plan: Plan, read_only: bool) -> Result<()> {
     let r = current.request;
     let q = &r.queue;
     match &r.action {
+        Action::Permissions { after, .. } => return Ok(b.set_permissions(q, after)?),
         Action::Purge => return Ok(b.purge(q)?),
         Action::DeleteQueue => return Ok(b.delete(q)?),
         Action::Configure(s) => return Ok(b.configure(q, s)?),
@@ -199,7 +226,19 @@ pub fn execute<B: Backend>(b: &B, plan: Plan, read_only: bool) -> Result<()> {
         .unwrap_or(&current.source)
         .transactional;
     let tx = transactional.then(|| b.begin()).transpose()?;
-    if let Action::Send(m) = &r.action {
+    if let Action::Restore(items) = &r.action {
+        for (done, m) in items.iter().enumerate() {
+            if let Err(e) = b.send(q, m, tx.as_ref()) {
+                if tx.is_some() {
+                    return Err(e.into());
+                }
+                return Err(Error::Partial {
+                    done,
+                    reason: e.to_string(),
+                });
+            }
+        }
+    } else if let Action::Send(m) = &r.action {
         b.send(q, m, tx.as_ref())?;
     } else {
         for (done, h) in r.selection.iter().enumerate() {
@@ -251,6 +290,12 @@ pub struct Windows;
 #[cfg(windows)]
 impl Backend for Windows {
     type Tx = mq::Transaction;
+    fn permissions(&self, q: &Queue) -> mq::Result<String> {
+        mq::permissions(&q.format)
+    }
+    fn set_permissions(&self, q: &Queue, s: &str) -> mq::Result<()> {
+        mq::change_permissions(&q.format, s)
+    }
     fn begin(&self) -> mq::Result<Self::Tx> {
         mq::Transaction::begin()
     }

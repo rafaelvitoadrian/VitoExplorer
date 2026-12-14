@@ -569,3 +569,71 @@ impl Drop for Apartment {
         unsafe { windows::Win32::System::Com::CoUninitialize() }
     }
 }
+
+use windows::Win32::{
+    Foundation::{HLOCAL, LocalFree},
+    Security::{
+        Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        },
+        DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    },
+};
+
+struct LocalBlock(HLOCAL);
+impl Drop for LocalBlock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = LocalFree(Some(self.0));
+        }
+    }
+}
+pub fn permissions(format: &str) -> Result<String> {
+    let name = wide(format)?;
+    let mut len = 0;
+    let mut storage = vec![0u64; 8192];
+    let descriptor = PSECURITY_DESCRIPTOR(storage.as_mut_ptr().cast());
+    // Keep the aligned descriptor alive until the SDDL conversion completes.
+    unsafe {
+        MQGetQueueSecurity(
+            &name,
+            DACL_SECURITY_INFORMATION.0,
+            descriptor,
+            (storage.len() * 8) as u32,
+            &mut len,
+        )?;
+        let mut text = PWSTR::null();
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            None,
+        )?;
+        let _owned = LocalBlock(HLOCAL(text.0.cast()));
+        text.to_string()
+            .map_err(|_| Error::Invalid("SDDL tidak valid"))
+    }
+}
+pub fn change_permissions(format: &str, dacl: &str) -> Result<()> {
+    if !dacl.starts_with("D:")
+        || !dacl.contains('(')
+        || dacl.contains("NO_ACCESS_CONTROL")
+        || dacl.len() > 64000
+    {
+        return Err(Error::Invalid("DACL kosong atau tidak valid"));
+    }
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &wide(dacl)?,
+            1,
+            &mut descriptor,
+            None,
+        )?;
+        let _owned = LocalBlock(HLOCAL(descriptor.0));
+        MQSetQueueSecurity(&wide(format)?, DACL_SECURITY_INFORMATION, Some(descriptor))?;
+    }
+    Ok(())
+}
