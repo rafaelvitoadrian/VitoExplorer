@@ -2,6 +2,7 @@ mod worker;
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use egui_extras::{Column, TableBuilder};
+use msmq_core::preview::Preview;
 use msmq_core::{Action, Header, Message, Plan, Queue, Request, Settings};
 use msmq_sys as mq;
 use std::{
@@ -12,25 +13,36 @@ use worker::*;
 
 pub fn run() -> eframe::Result<()> {
     tracing_subscriber::fmt().init();
-    let options = eframe::NativeOptions {
+    let smoke = std::env::args_os().any(|a| a == "--smoke-test");
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1350., 820.])
             .with_min_inner_size([920., 600.]),
         ..Default::default()
     };
+
+    options.wgpu_options.wgpu_setup =
+        eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
+            instance_descriptor: wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::DX12,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
     eframe::run_native(
         "VitoExplorer VE",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             let mut dock = DockState::new(vec![Pane::Messages]);
             dock.main_surface_mut()
                 .split_right(NodeIndex::root(), 0.65, vec![Pane::Inspector]);
             Ok(Box::new(App {
                 dock,
-                sessions: vec![Session::new(&cc.egui_ctx, ".".into())],
+                sessions: vec![Session::new(&cc.egui_ctx, ".".into(), !smoke)],
                 host: String::new(),
                 active: 0,
+                smoke,
             }))
         }),
     )
@@ -44,6 +56,7 @@ struct App {
     sessions: Vec<Session>,
     host: String,
     active: usize,
+    smoke: bool,
 }
 enum Dialog {
     Bulk {
@@ -71,7 +84,13 @@ enum Dialog {
     Props(Settings),
     Confirm(Box<Plan>),
 }
+struct Transfer {
+    source: Queue,
+    rows: Vec<Header>,
+    cut: bool,
+}
 struct Session {
+    clipboard: Option<Transfer>,
     worker: Worker,
     host: String,
     read_only: bool,
@@ -95,8 +114,9 @@ struct Session {
     destination: Option<Queue>,
 }
 impl Session {
-    fn new(ctx: &egui::Context, host: String) -> Self {
+    fn new(ctx: &egui::Context, host: String, connect: bool) -> Self {
         let mut s = Self {
+            clipboard: None,
             worker: Worker::new(ctx.clone()),
             host,
             read_only: true,
@@ -119,12 +139,14 @@ impl Session {
             last_refresh: Instant::now(),
             destination: None,
         };
-        s.refresh();
+        if connect {
+            s.refresh();
+        }
         s
     }
     fn dispatch(&mut self, job: Job) {
         if !self.busy {
-            self.busy = self.worker.send(job);
+            self.busy = self.worker.send(job, self.read_only);
             if !self.busy {
                 self.status = "Worker tidak tersedia".into()
             }
@@ -217,6 +239,38 @@ impl Session {
     fn can_write(&self) -> bool {
         !self.read_only && self.queue.as_ref().is_some_and(|q| q.writable().is_ok())
     }
+    fn copy_selection(&mut self, cut: bool) {
+        if self.can_write()
+            && !self.selected.is_empty()
+            && let Some(source) = self.queue.clone()
+        {
+            self.clipboard = Some(Transfer {
+                source,
+                rows: self.selection(),
+                cut,
+            });
+            self.status = format!(
+                "{} pesan ditandai. Buka queue tujuan untuk menempel.",
+                self.selected.len()
+            );
+        }
+    }
+    fn paste(&mut self) {
+        if self.can_write()
+            && let Some(t) = self.clipboard.take()
+            && let Some(q) = self.queue.clone()
+        {
+            self.dispatch(Job::Review(Request {
+                queue: t.source,
+                selection: t.rows,
+                action: if t.cut {
+                    Action::Move(q)
+                } else {
+                    Action::Copy(q)
+                },
+            }))
+        }
+    }
     fn queue_actions(&mut self, ui: &mut Ui) {
         if let Some(q) = self.queue.clone() {
             if ui.button("Properti").clicked() {
@@ -278,14 +332,19 @@ impl Session {
                             if active {
                                 response.context_menu(|ui| self.queue_actions(ui));
                             }
-                            if response.dnd_release_payload::<Vec<usize>>().is_some()
+                            if let Some(payload) = response.dnd_release_payload::<Transfer>()
                                 && self.can_write()
+                                && self.queue.as_ref() == Some(&payload.source)
                             {
-                                self.review(if ui.input(|i| i.modifiers.ctrl) {
-                                    Action::Copy(q)
-                                } else {
-                                    Action::Move(q)
-                                })
+                                self.dispatch(Job::Review(Request {
+                                    queue: payload.source.clone(),
+                                    selection: payload.rows.clone(),
+                                    action: if ui.input(|i| i.modifiers.ctrl) {
+                                        Action::Copy(q)
+                                    } else {
+                                        Action::Move(q)
+                                    },
+                                }))
                             }
                         }
                     });
@@ -294,6 +353,9 @@ impl Session {
     }
     fn actions(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(self.can_write(), |ui| {
+            if self.clipboard.is_some() && ui.button("Tempel…").clicked() {
+                self.paste()
+            }
             if ui.button("Kirim…").clicked() {
                 self.dialog = Some(Dialog::Compose {
                     label: String::new(),
@@ -469,6 +531,38 @@ impl Session {
                 .then_some(i)
             })
             .collect();
+        if ui.is_enabled() && !ui.ctx().wants_keyboard_input() && !self.busy {
+            let pressed = |key| ui.input(|i| i.key_pressed(key));
+            let ctrl = ui.input(|i| i.modifiers.ctrl);
+            use egui::Key;
+            if pressed(Key::F5) {
+                self.load(0)
+            } else if ctrl && pressed(Key::A) {
+                self.selected = visible.iter().copied().collect();
+                self.preview = None;
+            } else if ctrl && pressed(Key::S) && !self.selected.is_empty() {
+                self.dispatch(Job::Export(q.clone(), self.selection()))
+            } else if self.can_write() {
+                if pressed(Key::Delete) && !self.selected.is_empty() {
+                    self.review(Action::Delete)
+                } else if pressed(Key::Insert) {
+                    self.dialog = Some(Dialog::Compose {
+                        label: String::new(),
+                        body: String::new(),
+                    })
+                } else if ctrl && pressed(Key::G) {
+                    self.review(Action::Purge)
+                } else if ctrl && pressed(Key::L) {
+                    self.dispatch(Job::Import(q.clone()))
+                } else if ctrl && pressed(Key::X) {
+                    self.copy_selection(true)
+                } else if ctrl && pressed(Key::C) {
+                    self.copy_selection(false)
+                } else if ctrl && pressed(Key::V) {
+                    self.paste()
+                }
+            }
+        }
         let mut clicked = None;
         TableBuilder::new(ui)
             .striped(true)
@@ -505,13 +599,44 @@ impl Session {
                         });
                     }
                     let response = row.response();
-                    if response.clicked() || response.drag_started() && !self.selected.contains(&i)
-                    {
+                    if response.clicked() {
                         clicked = Some(i)
                     }
-                    if response.drag_started() {
-                        response.dnd_set_drag_payload(vec![i]);
+                    if (response.drag_started() || response.secondary_clicked())
+                        && !self.selected.contains(&i)
+                    {
+                        self.selected.clear();
+                        self.selected.insert(i);
+                        self.preview = None;
                     }
+                    if response.drag_started() && self.can_write() {
+                        response.dnd_set_drag_payload(Transfer {
+                            source: q.clone(),
+                            rows: self.selection(),
+                            cut: false,
+                        });
+                    }
+                    response.context_menu(|ui| {
+                        if ui.button("Lihat properti").clicked() {
+                            self.view = 0;
+                            self.dispatch(Job::Preview(q.clone(), self.rows[i].clone()));
+                            ui.close();
+                        }
+                        ui.add_enabled_ui(self.can_write(), |ui| {
+                            if ui.button("Salin   Ctrl+C").clicked() {
+                                self.copy_selection(false);
+                                ui.close();
+                            }
+                            if ui.button("Potong   Ctrl+X").clicked() {
+                                self.copy_selection(true);
+                                ui.close();
+                            }
+                            if ui.button("Hapus…   Del").clicked() {
+                                self.review(Action::Delete);
+                                ui.close();
+                            }
+                        });
+                    });
                 })
             });
         if let Some(i) = clicked {
@@ -729,7 +854,7 @@ impl eframe::App for App {
                     } else {
                         self.active = self.sessions.len();
                         self.sessions
-                            .push(Session::new(ctx, std::mem::take(&mut self.host)));
+                            .push(Session::new(ctx, std::mem::take(&mut self.host), true));
                     }
                 }
             });
@@ -758,6 +883,7 @@ impl eframe::App for App {
                     s.queue = None;
                     s.destination = None;
                     s.entries.clear();
+                    s.clipboard = None;
                     s.refresh();
                 }
                 if s.host != "." {
@@ -775,5 +901,8 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .show(ctx, |ui| DockArea::new(&mut self.dock).show_inside(ui, s));
         s.modal(ctx);
+        if self.smoke {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 }

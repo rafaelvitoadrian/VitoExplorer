@@ -120,3 +120,56 @@ fn live_rollback_and_commit() {
     a.rows(0);
     assert_eq!(peek(&b.format, &b.rows(1)[0]).unwrap().body, msg.body);
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn live_acl_denies_peek() {
+    let _com = Apartment::enter().unwrap();
+    let q = Fixture::new("acl", false);
+    q.check();
+    let original = permissions(&q.format).unwrap();
+    let at = original.find('(').unwrap();
+    let mut restricted = original.clone();
+    // Deny only MQSEC_PEEK_MESSAGE. Restore the original ACL before asserting.
+    restricted.insert_str(at, "(D;;0x2;;;WD)");
+    change_permissions(&q.format, &restricted).unwrap();
+    let denied = Cursor::open(&q.format).err();
+    change_permissions(&q.format, &original).unwrap();
+    assert!(matches!(denied,Some(Error::Native(_,code)) if code as u32==0xc00e0025));
+    Cursor::open(&q.format).unwrap();
+}
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn live_pages_100001() {
+    let _com = Apartment::enter().unwrap();
+    let q = Fixture::new("paging", false);
+    q.check();
+    let mut ids = std::collections::HashSet::new();
+    let message = Message::default();
+    for _ in 0..100001 {
+        assert!(ids.insert(send(&q.format, &message, None).unwrap()));
+    }
+    let mut cursor = Cursor::open(&q.format).unwrap();
+    let start = Instant::now();
+    while !ids.is_empty() {
+        let rows = cursor.page(500).unwrap();
+        assert!(!rows.is_empty(), "missing {} ids", ids.len());
+        if ids.len() == 100001 {
+            println!("first page {:?}", start.elapsed());
+        }
+        for row in rows {
+            assert!(ids.remove(&row.key.id));
+        }
+    }
+    assert_eq!(stats(".", &q.format).unwrap().0, 100001);
+    println!("100001 peeked in {:?}", start.elapsed());
+}
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn live_unreachable_host_is_not_an_empty_connection() {
+    let _com = Apartment::enter().unwrap();
+    // The reserved .invalid domain must never identify a real server.
+    assert!(private_queues("test-ve-offline.invalid").is_err());
+}

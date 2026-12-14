@@ -432,6 +432,7 @@ impl Cursor {
                 delivery: f.u8(PROPID_M_DELIVERY)?,
                 correlation,
                 class: unsafe { f.get(PROPID_M_CLASS, VT_UI2)?.uiVal },
+                ..Header::default()
             });
         }
         Ok(rows)
@@ -487,8 +488,22 @@ pub fn peek(format: &str, h: &Header) -> Result<Message> {
         let mut body = vec![0; sizes.0.max(1) as usize];
         let mut extension = vec![0; sizes.1.max(1) as usize];
         let mut id = [0; 20];
+        let mut destination = [0u16; 4096];
+        let mut source = windows::core::GUID::zeroed();
+        let mut transaction_id = [0u8; 20];
         let mut f = Props::new([
             (PROPID_M_MSGID, bytes(&mut id)),
+            (PROPID_M_DEST_QUEUE, string(&mut destination)),
+            (PROPID_M_DEST_QUEUE_LEN, number(4096)),
+            (PROPID_M_XACTID, bytes(&mut transaction_id)),
+            (PROPID_M_ACKNOWLEDGE, byte(0)),
+            (PROPID_M_JOURNAL, byte(0)),
+            (PROPID_M_TIME_TO_REACH_QUEUE, number(0)),
+            (PROPID_M_TIME_TO_BE_RECEIVED, number(0)),
+            (
+                PROPID_M_SRC_MACHINE_ID,
+                val(VT_CLSID, Data { puuid: &mut source }),
+            ),
             (PROPID_M_BODY, bytes(&mut body)),
             (PROPID_M_BODY_SIZE, number(0)),
             (PROPID_M_EXTENSION, bytes(&mut extension)),
@@ -506,6 +521,13 @@ pub fn peek(format: &str, h: &Header) -> Result<Message> {
         body.truncate(sizes.0 as usize);
         extension.truncate(sizes.1 as usize);
         let mut header = h.clone();
+        header.source_machine = format!("{source:?}");
+        header.destination = decode(&destination)?;
+        header.transaction_id = transaction_id;
+        header.acknowledge = f.u8(PROPID_M_ACKNOWLEDGE)?;
+        header.journal = f.u8(PROPID_M_JOURNAL)?;
+        header.time_to_be_received = f.u32(PROPID_M_TIME_TO_BE_RECEIVED)?;
+        header.time_to_reach_queue = f.u32(PROPID_M_TIME_TO_REACH_QUEUE)?;
         (header.size, header.extension_size) = sizes;
         return Ok(Message {
             header,

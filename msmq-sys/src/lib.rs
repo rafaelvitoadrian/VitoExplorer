@@ -47,6 +47,13 @@ pub struct Header {
     pub app_specific: u32,
     pub correlation: [u8; 20],
     pub class: u16,
+    pub source_machine: String,
+    pub destination: String,
+    pub transaction_id: [u8; 20],
+    pub acknowledge: u8,
+    pub journal: u8,
+    pub time_to_reach_queue: u32,
+    pub time_to_be_received: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

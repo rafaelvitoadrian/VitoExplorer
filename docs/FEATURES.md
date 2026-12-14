@@ -205,6 +205,10 @@ Sebelas uji core dan dua uji sys lulus, termasuk round-trip arsip, penolakan fil
 
 Empat belas uji core dan dua uji sys lulus. Clippy MSVC lulus setelah tipe channel progress dikoreksi. Uji meliputi overflow, cancel, kegagalan parsial dan header NRBF. Deteksi bersifat heuristik dan editor dinonaktifkan untuk dugaan NRBF. Uji beban di Windows belum dijalankan.
 
+### Fase 6 · catatan verifikasi
+
+Rust stable 1.100.1 di Linux. cargo fmt --all --check lulus. cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings lulus. cargo test --locked --workspace menghasilkan 18 uji core dan 2 uji sys lulus dengan 0 gagal. actionlint 1.7.12 lulus. Lima uji Windows masih BELUM TERVERIFIKASI, mencakup Unicode dan body besar, purge dan queue hilang, transaksi, akses ditolak, paging 100.001 pesan dan host tidak tersedia. Workflow Windows dirancang untuk menguji pemasangan dan peluncuran, lalu merilis satu installer VitoExplorer-VE-Setup-x64.exe lewat tag v0.1.0. Push privat, build, pengujian UI dan rilis belum berjalan. Remote dan system queue masih hanya-baca. Uji host tidak tersedia menggunakan domain .invalid. Pengujian pada jaringan AD nyata masih diperlukan.
+
 <!-- refs -->
 
 [ad]: <https://learn.microsoft.com/en-us/previous-versions/windows/desktop/msmq/ms705032(v=vs.85)>

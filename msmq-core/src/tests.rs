@@ -225,3 +225,31 @@ fn bulk_stops_at_failed_send() {
     ));
     assert_eq!(b.target.get(), 1);
 }
+
+#[test]
+fn copy_keeps_original_and_delete_requires_confirmation() {
+    let (b, mut r) = setup();
+    let Action::Move(dest) = r.action else {
+        unreachable!()
+    };
+    r.action = Action::Copy(dest);
+    execute(&b, prepare(&b, r.clone()).unwrap(), false).unwrap();
+    assert_eq!((b.source.get(), b.target.get()), (2, 2));
+    r.action = Action::Delete;
+    let pending = prepare(&b, r).unwrap();
+    assert_eq!(b.source.get(), 2);
+    execute(&b, pending, false).unwrap();
+    assert_eq!((b.source.get(), b.target.get()), (0, 2));
+}
+#[test]
+fn replace_requires_transaction_and_one_selection() {
+    let (b, mut r) = setup();
+    r.action = Action::Replace(Message::default());
+    assert!(prepare(&b, r.clone()).is_err());
+    r.selection.truncate(1);
+    b.transactional.set(false);
+    assert!(prepare(&b, r.clone()).is_err());
+    b.transactional.set(true);
+    execute(&b, prepare(&b, r).unwrap(), false).unwrap();
+    assert_eq!(*b.calls.borrow(), ["begin", "remove", "send", "commit"]);
+}

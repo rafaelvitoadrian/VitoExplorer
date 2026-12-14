@@ -31,3 +31,51 @@ jobs:
           Get-Service MSMQ
       - run: cargo test --locked --workspace
       - run: cargo test --locked -p msmq-sys --test live -- --ignored --test-threads=1
+      - name: Build Windows x64
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p vito-explorer
+      - name: Package and smoke-test installed EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'vito-explorer' | Select-Object -ExpandProperty version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw "Tag mismatch" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress --version=6.4.3
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup missing" }
+          }
+          & $iscc "/DVersion=$version" installer\VitoExplorer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $exe = 'dist\VitoExplorer-VE-Setup-x64.exe'
+          $installed = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($installed.ExitCode -ne 0) { throw "Setup failed" }
+          $appPath = "$env:LOCALAPPDATA\Programs\VitoExplorer VE\VitoExplorer.exe"
+          $app = Start-Process $appPath -ArgumentList '--smoke-test' -PassThru
+          if (!$app.WaitForExit(60000) -or $app.ExitCode -ne 0) { throw "Application smoke test failed" }
+          Get-FileHash $exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VitoExplorer-VE-Setup-x64
+          path: dist/VitoExplorer-VE-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 7
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && github.event.repository.private
+    needs: verify
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VitoExplorer-VE-Setup-x64
+          path: dist
+      - name: Publish one installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = 'dist\VitoExplorer-VE-Setup-x64.exe'
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+          gh release create $env:GITHUB_REF_NAME $exe --repo $env:GITHUB_REPOSITORY --verify-tag --title "VitoExplorer VE $env:GITHUB_REF_NAME" --notes "Windows x64. Requires MSMQ. SHA-256 $hash"

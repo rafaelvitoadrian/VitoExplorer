@@ -2,6 +2,7 @@
 pub mod archive;
 pub mod bulk;
 pub mod column;
+pub mod preview;
 use msmq_sys as mq;
 pub use msmq_sys::{Header, Key, Message, Settings};
 use std::collections::HashSet;
