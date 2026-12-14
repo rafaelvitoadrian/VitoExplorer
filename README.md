@@ -2,7 +2,7 @@
 
 [![Windows MSMQ](https://github.com/rafaelvitoadrian/VitoExplorer/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/rafaelvitoadrian/VitoExplorer/actions/workflows/windows.yml)
 
-Aplikasi desktop Windows x64 untuk memeriksa dan mengelola Microsoft Message Queuing (MSMQ). Versi awal ini menggunakan Rust, egui dan Win32. Mulailah dengan queue uji. Lihat [cakupan fitur dan bukti pengujian](docs/FEATURES.md#checklist-fase) sebelum memakai data produksi.
+Aplikasi desktop Windows x64 untuk memeriksa dan mengelola Microsoft Message Queuing (MSMQ). Aplikasi ini menggunakan Rust, egui dan Win32. Mulailah dengan queue uji. Lihat [cakupan fitur dan bukti pengujian](docs/FEATURES.md#checklist-fase) sebelum memakai data produksi.
 
 ![Tampilan VitoExplorer VE dengan data contoh](docs/msmq-preview.png)
 
@@ -16,18 +16,20 @@ Aplikasi desktop Windows x64 untuk memeriksa dan mengelola Microsoft Message Que
 
 ## Memeriksa pesan
 
-Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. Koneksi lokal `.` dimulai dalam mode **Read-only**. Tambah host lewat **File → Add Computer**. Remote dan system queue hanya dapat dibaca. Informasi yang tersedia bergantung pada izin Windows dan konfigurasi MSMQ. Outgoing Queues hanya menampilkan ringkasan.
+Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. Semua koneksi dimulai dalam mode **Read-only**. Tambah host lewat **File → Add Computer**. Informasi yang tersedia bergantung pada izin Windows dan konfigurasi MSMQ. Outgoing Queues hanya menampilkan ringkasan.
 
 - Klik queue untuk peek. Ctrl+klik atau klik tengah membuka tab baru. Ctrl+Tab berpindah tab, Ctrl+W menutupnya.
 - Atur **Limit** dari 10 sampai 10.000 baris per halaman. Statistik dan daftar pesan memiliki kontrol **Refresh** terpisah. Waktu ditampilkan dalam UTC.
-- Klik judul kolom untuk mengurutkan dan klik kanan untuk mengelompokkan. Isi filter di bawah judul, misalnya `order%paid` atau `>=1024` pada Body size. Ctrl+F membuka filter lanjutan. Filter dan urutan berlaku pada halaman aktif.
+- Klik judul kolom untuk mengurutkan dan klik kanan untuk mengelompokkan. Isi filter di bawah judul, misalnya `order%paid` atau `>=1024` pada Body size. Ctrl+F membuka filter lanjutan. Filter dan urutan tabel berlaku pada halaman aktif. Gunakan **Search Queue** untuk memindai semua halaman dengan filter aktif.
 - Buka **View → Add/Remove Columns** untuk XPath, JSONPath atau regex seperti `re:order=([0-9]+)`. Simpan pengaturan dengan Ctrl+Shift+S. Nilai filter kolom tersimpan di profil Windows.
 - Pilih pesan untuk melihat body dan extension. Klik ganda untuk properti dan editor. **View → Body Compression** mendukung GZip dan Deflate. NRBF dibaca sebatas header, tanpa deserialisasi objek.
 
 ## Mengubah data
 
-Lepas centang **Read-only** pada koneksi lokal jika ingin menulis. Pilih kembali queue setelah daftar diperbarui. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
+Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote, gunakan **Queue → Set Remote Transaction Mode** dan pilih jenis yang akan diverifikasi oleh MSMQ. Pilih kembali queue setelah daftar diperbarui. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
 
+- **Message → Move to Subqueue** memindahkan pesan dari antrean utama lokal ke subqueue dan mempertahankan Message ID. **Open Subqueue** menampilkan isi subqueue berdasarkan namanya.
+- **Load Balance** membagi seleksi secara bergilir ke queue lokal bertipe sama.
 - Move antar-queue transactional lokal menggunakan satu transaksi MSMQ. Jika status commit tidak pasti, periksa kedua queue sebelum mencoba lagi.
 - Pada queue nontransactional, aplikasi memverifikasi salinan sebelum menghapus sumber. Gangguan di antara kedua langkah dapat menyisakan duplikat.
 - Pengiriman ulang membuat ID dan waktu kirim baru. Arsip VE dapat memuat data sensitif dalam bentuk terbaca. Simpan di lokasi yang terlindungi.
@@ -35,9 +37,11 @@ Lepas centang **Read-only** pada koneksi lokal jika ingin menulis. Pilih kembali
 
 ## Pertukaran data
 
-Gunakan Ctrl+S dan Ctrl+L untuk arsip `.ve`. Impor definisi menerapkan konfigurasi ke queue aktif dengan tipe transaksi yang sama. Menu **Message** menyediakan ekspor dan impor body mentah serta CSV. Seret file ke daftar pesan untuk meninjau impor. CSV VE memakai kolom Label, Priority, Delivery, BodyType, AppSpecific, CorrelationId, BodyHex dan ExtensionHex. Bidang biner menggunakan awalan `0x`.
+Gunakan Ctrl+S dan Ctrl+L untuk arsip `.ve`. Impor definisi menerapkan konfigurasi ke queue aktif dengan tipe transaksi yang sama. Menu **Message** menyediakan ekspor dan impor body mentah serta CSV. Seret file ke daftar pesan untuk meninjau impor. CSV VE memakai kolom Label, Priority, Delivery, BodyType, AppSpecific, CorrelationId, BodyHex dan ExtensionHex. Bidang biner menggunakan awalan `0x`. Untuk data teks UTF-8, format CSV dua kolom Label dan Body juga tersedia.
 
 Untuk **Bulk Paste**, pilih pesan atau salin dahulu dengan Ctrl+C lalu buka tujuan pada komputer yang sama. Untuk mengirim ulang pesan journal atau dead-letter, gunakan **Requeue to…** dan periksa tujuan. Pesan asli tetap tersimpan.
+
+**Queue → Export Schema Set** menyimpan definisi queue dari daftar aktif. **Apply Schema Set** menampilkan perubahan dan meminta pengguna memilih definisi yang akan dibuat atau diperbarui. **File → Save Project** menyimpan daftar komputer. **Custom Folders** mengelompokkan queue dengan filter nama.
 
 ## Struktur dan rilis
 

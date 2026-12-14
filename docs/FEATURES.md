@@ -2,7 +2,7 @@
 
 **VitoExplorer VE untuk Microsoft Message Queuing di Windows x64.** Tabel memuat persyaratan dan usulan. Rincian pengujian versi awal tersedia di [hasil verifikasi Windows](#hasil-verifikasi-windows). Catatan fase di bawah merekam kondisi pada saat masing-masing fase dikerjakan.
 
-Buka [hasil dan batas verifikasi v0.2.0](#rilis-v020) untuk versi terbaru.
+Buka [hasil dan batas verifikasi v0.3.0](#rilis-v030) untuk versi terbaru.
 
 ## Cara membaca hasil riset
 
@@ -234,7 +234,19 @@ Hasil berikut membatasi klaim pada perilaku yang diuji. Rujukan F01–F21 mengac
 
 Tujuh skenario mouse tambahan dijalankan di luar suite CI, memakai input egui pada ukuran 1143 × 806 dengan pengganti worker yang mencatat permintaan. Tujuh lulus pada pengulangan terakhir. Skenarionya mencakup klik baris untuk peek, klik header untuk urut, Ctrl+klik untuk tab baru, kembali ke tab awal, drag dua baris untuk review move/copy, penolakan drag read-only dan pengosongan clipboard ketika read-only diaktifkan. Pemeriksaan awal toggle memakai koordinat yang meleset. Pengulangan memakai posisi aktual label di bilah status. Tidak ada pesan Windows yang diubah selama simulasi ini.
 
-## Pengembangan 0.3.0
+## Rilis v0.3.0
+
+Windows CI pada tag adf5ae5 menghasilkan **49 tes lulus dan 0 gagal** pada 14 Desember 2026. Jumlahnya meliputi 29 tes core, 3 tes sys, 9 tes UI dan 8 tes pada layanan MSMQ nyata. Tes Active Directory dan antarmesin dikompilasi sebagai probe opsional dan belum dijalankan. Delapan tes integrasi dijalankan pada queue test_ve_ dan selesai dalam 28,94 detik. Peek 100.001 pesan memerlukan 411,89 ms setelah persiapan data, tanpa rendering. Fmt, Clippy, build MSVC, pengemasan EXE, instalasi dan peluncuran frame pertama lulus. [GitHub Actions](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49324165220)
+
+Tujuh belas skenario egui yang dijalankan dalam simulasi lokal lulus. Simulasi memakai worker pengganti dan mencakup navigasi mouse serta render dialog baru. Pengujian awal dengan koordinat tree statis gagal setelah penambahan Custom Folders. Pengulangan memakai posisi aktual label queue.
+
+Installer publik 5.711.872 byte cocok dengan SHA-256 dari runner dan catatan rilis. [Unduh EXE](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v0.3.0/VitoExplorer-VE-Setup-x64.exe) · [Rilis](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v0.3.0)
+
+```text
+e15d384bd45e63b9a7738197562eb7510022ef172d33daae1eabbb864e6d0688
+```
+
+### Cakupan 0.3.0
 
 - **Search Queue** memakai peek lintas halaman dan menerapkan filter aktif. Scan dapat dibatalkan. Semua kecocokan dihitung dengan maksimum 10.000 baris yang bisa dibuka. Pengurutan di tabel utama tetap per halaman.
 - **Subqueue** dapat dibuka berdasarkan nama. Native move dari queue utama memeriksa ID pesan dan memakai satu transaksi untuk batch transactional.
@@ -254,7 +266,7 @@ Tujuh skenario mouse tambahan dijalankan di luar suite CI, memakai input egui pa
 - [ ] Fase 3 — UI P0 dan pengujian integrasi MSMQ.
 - [ ] Fase 4 — fitur P1 dan regresi.
 - [ ] Fase 5 — fitur P2 dan regresi.
-- [x] Fase 6 — CI/CD, installer, uji otomatis Windows dan rilis tag v0.1.0 serta v0.2.0.
+- [x] Fase 6 — CI/CD, installer, uji otomatis Windows dan rilis tag v0.1.0, v0.2.0 dan v0.3.0.
 
 Setiap fase memerlukan hasil uji aktual, pembaruan checklist dan commit. Bukti dokumentasi bukan bukti kelulusan fitur. Hasil pemeriksaan Fase 0 pada Linux menggunakan Python, Pandoc (GFM), curl dan REA CLI 7.1.0 pada 14 Desember 2026
 
