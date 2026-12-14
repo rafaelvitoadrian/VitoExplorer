@@ -1,0 +1,179 @@
+use super::*;
+use std::cell::{Cell, RefCell};
+#[derive(Default)]
+struct Mock {
+    source: Cell<u32>,
+    target: Cell<u32>,
+    transactional: Cell<bool>,
+    fail_send: Cell<bool>,
+    fail_commit: Cell<bool>,
+    fail_verify: Cell<bool>,
+    denied: Cell<bool>,
+    calls: RefCell<Vec<&'static str>>,
+}
+impl Backend for Mock {
+    type Tx = (Cell<u32>, Cell<u32>);
+    fn begin(&self) -> mq::Result<Self::Tx> {
+        self.calls.borrow_mut().push("begin");
+        Ok((self.source.clone(), self.target.clone()))
+    }
+    fn commit(&self, t: Self::Tx) -> mq::Result<()> {
+        self.calls.borrow_mut().push("commit");
+        if self.fail_commit.get() {
+            return Err(mq::Error::Uncertain("test".into()));
+        }
+        self.source.set(t.0.get());
+        self.target.set(t.1.get());
+        Ok(())
+    }
+    fn settings(&self, _: &Queue) -> mq::Result<Settings> {
+        if self.denied.get() {
+            return Err(mq::Error::Native("Access denied".into(), -1));
+        }
+        Ok(Settings {
+            transactional: self.transactional.get(),
+            ..Default::default()
+        })
+    }
+    fn count(&self, _: &Queue) -> mq::Result<u32> {
+        Ok(self.source.get())
+    }
+    fn read(&self, _: &Queue, h: &Header) -> mq::Result<Message> {
+        Ok(Message {
+            header: h.clone(),
+            ..Default::default()
+        })
+    }
+    fn send(&self, _: &Queue, _: &Message, t: Option<&Self::Tx>) -> mq::Result<[u8; 20]> {
+        self.calls.borrow_mut().push("send");
+        let dst = t.map_or(&self.target, |x| &x.1);
+        if self.fail_send.get() && dst.get() == 1 {
+            return Err(mq::Error::Invalid("quota"));
+        }
+        dst.set(dst.get() + 1);
+        Ok([1; 20])
+    }
+    fn remove(&self, _: &Queue, _: Key, t: Option<&Self::Tx>) -> mq::Result<()> {
+        self.calls.borrow_mut().push("remove");
+        let src = t.map_or(&self.source, |x| &x.0);
+        src.set(src.get() - 1);
+        Ok(())
+    }
+    fn verify_copy(&self, _: &Queue, _: [u8; 20], _: &Message) -> mq::Result<()> {
+        if self.fail_verify.get() {
+            return Err(mq::Error::Invalid("copy missing"));
+        }
+        Ok(())
+    }
+    fn purge(&self, _: &Queue) -> mq::Result<()> {
+        self.source.set(0);
+        Ok(())
+    }
+    fn delete(&self, _: &Queue) -> mq::Result<()> {
+        unreachable!()
+    }
+    fn configure(&self, _: &Queue, _: &Settings) -> mq::Result<()> {
+        unreachable!()
+    }
+}
+fn setup() -> (Mock, Request) {
+    let b = Mock::default();
+    b.source.set(2);
+    b.transactional.set(true);
+    let q = |name: &str| Queue {
+        host: ".".into(),
+        name: name.into(),
+        format: name.into(),
+        read_only: false,
+    };
+    (
+        b,
+        Request {
+            queue: q("test_src"),
+            selection: (1..=2)
+                .map(|lookup| Header {
+                    key: Key {
+                        lookup,
+                        id: [lookup as u8; 20],
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            action: Action::Move(q("test_dst")),
+        },
+    )
+}
+#[test]
+fn atomic_selection() {
+    let (b, r) = setup();
+    let p = prepare(&b, r).unwrap();
+    assert!(p.description().contains("2 pesan"));
+    execute(&b, p, false).unwrap();
+    assert_eq!((b.source.get(), b.target.get()), (0, 2));
+    assert_eq!(
+        *b.calls.borrow(),
+        ["begin", "remove", "send", "remove", "send", "commit"]
+    );
+}
+#[test]
+fn send_failure_rolls_back_entire_batch() {
+    let (b, r) = setup();
+    b.fail_send.set(true);
+    assert!(execute(&b, prepare(&b, r).unwrap(), false).is_err());
+    assert_eq!((b.source.get(), b.target.get()), (2, 0));
+    assert!(!b.calls.borrow().contains(&"commit"));
+}
+#[test]
+fn uncertain_commit_never_retried() {
+    let (b, r) = setup();
+    b.fail_commit.set(true);
+    assert!(matches!(
+        execute(&b, prepare(&b, r).unwrap(), false),
+        Err(Error::Native(mq::Error::Uncertain(_)))
+    ));
+    assert_eq!(
+        b.calls.borrow().iter().filter(|c| **c == "commit").count(),
+        1
+    );
+}
+#[test]
+fn unverified_destination_preserves_source() {
+    let (b, r) = setup();
+    b.transactional.set(false);
+    b.fail_verify.set(true);
+    assert!(execute(&b, prepare(&b, r).unwrap(), false).is_err());
+    assert_eq!(b.source.get(), 2);
+}
+#[test]
+fn read_only_or_denied() {
+    let (b, mut r) = setup();
+    assert!(execute(&b, prepare(&b, r.clone()).unwrap(), true).is_err());
+    r.queue.read_only = true;
+    assert!(prepare(&b, r.clone()).is_err());
+    r.queue.read_only = false;
+    b.denied.set(true);
+    assert!(prepare(&b, r).is_err());
+    assert!(b.calls.borrow().is_empty());
+}
+#[test]
+fn cancel_and_drift() {
+    let (b, mut r) = setup();
+    r.action = Action::Purge;
+    drop(prepare(&b, r.clone()).unwrap());
+    assert_eq!(b.source.get(), 2);
+    let p = prepare(&b, r).unwrap();
+    b.source.set(3);
+    assert!(execute(&b, p, false).is_err());
+    assert_eq!(b.source.get(), 3);
+}
+#[test]
+fn reject_remote_duplicate_empty() {
+    let (b, mut r) = setup();
+    r.queue.host = "remote".into();
+    assert!(prepare(&b, r.clone()).is_err());
+    r.queue.host = ".".into();
+    r.selection.push(r.selection[0].clone());
+    assert!(prepare(&b, r.clone()).is_err());
+    r.selection.clear();
+    assert!(prepare(&b, r).is_err());
+}

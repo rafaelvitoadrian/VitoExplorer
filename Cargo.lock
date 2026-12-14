@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "msmq-core"
+version = "0.1.0"
+dependencies = [
+ "msmq-sys",
+ "thiserror",
+]
+
+[[package]]
 name = "msmq-sys"
 version = "0.1.0"
 dependencies = [

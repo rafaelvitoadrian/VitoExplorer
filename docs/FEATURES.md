@@ -189,6 +189,10 @@ Setiap fase memerlukan hasil uji aktual, pembaruan checklist dan commit. Bukti d
 
 Dua uji portabel lulus di Linux. Clippy target x86_64-pc-windows-msvc dengan -D warnings lulus setelah perbaikan collapsible_if. Dua uji live ditulis untuk rollback/commit dan peek Unicode, body besar, purge, queue hilang. Eksekusi MSMQ asli masih menunggu Windows. Hanya tes berprefix test_ve_ yang memiliki fixture.
 
+### Fase 2 · catatan verifikasi
+
+Tujuh uji mock dan dua uji pembungkus lulus, 0 gagal. Clippy Windows MSVC lulus. Mock mencakup batch atomik, kegagalan send kedua, commit ambigu, pembatalan, perubahan jumlah, hak akses, seleksi dan copy tanpa verifikasi. Integrasi Windows masih menunggu runner.
+
 <!-- refs -->
 
 [ad]: <https://learn.microsoft.com/en-us/previous-versions/windows/desktop/msmq/ms705032(v=vs.85)>

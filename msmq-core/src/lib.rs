@@ -1,0 +1,317 @@
+#![forbid(unsafe_code)]
+use msmq_sys as mq;
+pub use msmq_sys::{Header, Key, Message, Settings};
+use std::collections::HashSet;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Native(#[from] mq::Error),
+    #[error("{0}")]
+    Refused(&'static str),
+    #[error(
+        "{done} pesan diproses sebelum kesalahan. Periksa kedua queue sebelum mencoba ulang. {reason}"
+    )]
+    Partial { done: usize, reason: String },
+}
+pub type Result<T> = std::result::Result<T, Error>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Queue {
+    pub host: String,
+    pub name: String,
+    pub format: String,
+    pub read_only: bool,
+}
+impl Queue {
+    pub fn writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(Error::Refused("Koneksi read-only"));
+        }
+        if self.host != "."
+            || self.format.contains(';')
+            || self.format.to_ascii_uppercase().starts_with("DIRECT=")
+        {
+            return Err(Error::Refused(
+                "Perubahan memerlukan queue aplikasi lokal dengan identitas terverifikasi",
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug)]
+pub enum Action {
+    Purge,
+    DeleteQueue,
+    Configure(Settings),
+    Delete,
+    Copy(Queue),
+    Move(Queue),
+    Replace(Message),
+    Send(Message),
+}
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub queue: Queue,
+    pub selection: Vec<Header>,
+    pub action: Action,
+}
+#[derive(Clone, Debug)]
+pub struct Plan {
+    request: Request,
+    source: Settings,
+    target: Option<Settings>,
+    count: u32,
+}
+impl Plan {
+    pub fn description(&self) -> String {
+        let r = &self.request;
+        let n = r.selection.len();
+        let op = match &r.action {
+            Action::Purge => format!("Purge seluruh {} pesan", self.count),
+            Action::DeleteQueue => format!("Hapus queue beserta {} pesan", self.count),
+            Action::Configure(s) => format!("Ubah properti ke {s:?}"),
+            Action::Delete => format!("Hapus {n} pesan"),
+            Action::Copy(q) => format!("Salin {n} pesan ke {}", q.name),
+            Action::Move(q) => format!("Pindahkan {n} pesan ke {}", q.name),
+            Action::Replace(_) => "Ganti 1 pesan dan hapus asli".into(),
+            Action::Send(_) => "Kirim 1 pesan".into(),
+        };
+        let mut description = format!(
+            "{op}\nQueue: {} ({})\nJumlah saat diperiksa: {}",
+            r.queue.name, r.queue.host, self.count
+        );
+        if matches!(
+            r.action,
+            Action::Move(_) | Action::Copy(_) | Action::Replace(_) | Action::Send(_)
+        ) {
+            description.push_str("\nMSMQ membuat Message ID dan lookup ID baru. Waktu kirim, tiba, pengirim dan urutan dapat berubah. Hanya body, extension, label, correlation ID, prioritas, delivery, body type dan AppSpecific disalin.");
+        }
+        if matches!(r.action, Action::Move(_)) && !self.source.transactional {
+            description.push_str(
+                "\nNontransactional: salinan diverifikasi sebelum hapus. Duplikat mungkin terjadi.",
+            )
+        }
+        if matches!(r.action, Action::DeleteQueue | Action::Purge) {
+            description.push_str("\nPesan yang tiba selama operasi juga dapat terhapus.")
+        }
+        description
+    }
+}
+pub trait Backend {
+    type Tx;
+    fn begin(&self) -> mq::Result<Self::Tx>;
+    fn commit(&self, tx: Self::Tx) -> mq::Result<()>;
+    fn settings(&self, q: &Queue) -> mq::Result<Settings>;
+    fn count(&self, q: &Queue) -> mq::Result<u32>;
+    fn read(&self, q: &Queue, h: &Header) -> mq::Result<Message>;
+    fn send(&self, q: &Queue, m: &Message, tx: Option<&Self::Tx>) -> mq::Result<[u8; 20]>;
+    fn remove(&self, q: &Queue, key: Key, tx: Option<&Self::Tx>) -> mq::Result<()>;
+    fn verify_copy(&self, q: &Queue, id: [u8; 20], m: &Message) -> mq::Result<()>;
+    fn purge(&self, q: &Queue) -> mq::Result<()>;
+    fn delete(&self, q: &Queue) -> mq::Result<()>;
+    fn configure(&self, q: &Queue, s: &Settings) -> mq::Result<()>;
+}
+pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
+    let q = &request.queue;
+    q.writable()?;
+    let source = b.settings(q)?;
+    let target = match &request.action {
+        Action::Move(dest) | Action::Copy(dest) => {
+            dest.writable()?;
+            if q.format.eq_ignore_ascii_case(&dest.format) {
+                return Err(Error::Refused("Pilih queue tujuan berbeda"));
+            }
+            let info = b.settings(dest)?;
+            if matches!(request.action, Action::Move(_))
+                && info.transactional != source.transactional
+            {
+                return Err(Error::Refused("Tipe transaksi berbeda"));
+            }
+            Some(info)
+        }
+        Action::Replace(m) => {
+            m.validate()?;
+            if !source.transactional || request.selection.len() != 1 {
+                return Err(Error::Refused(
+                    "Penggantian asli memerlukan satu pesan dan queue transactional",
+                ));
+            }
+            None
+        }
+        Action::Send(m) => {
+            m.validate()?;
+            None
+        }
+        Action::Configure(s) if s.transactional != source.transactional => {
+            return Err(Error::Refused("Tipe transaksi tidak bisa diubah"));
+        }
+        _ => None,
+    };
+    if matches!(
+        request.action,
+        Action::Move(_) | Action::Copy(_) | Action::Delete | Action::Replace(_)
+    ) {
+        let mut unique = HashSet::new();
+        if request.selection.is_empty()
+            || request
+                .selection
+                .iter()
+                .any(|h| !unique.insert(h.key.lookup))
+        {
+            return Err(Error::Refused("Seleksi kosong atau duplikat"));
+        }
+    }
+    let count = if matches!(request.action, Action::Send(_)) {
+        0
+    } else {
+        b.count(q)?
+    };
+    Ok(Plan {
+        request,
+        source,
+        target,
+        count,
+    })
+}
+// Consume a reviewed plan exactly once. Revalidate permissions and the observed
+// queue state after the confirmation window, before opening any write handle.
+pub fn execute<B: Backend>(b: &B, plan: Plan, read_only: bool) -> Result<()> {
+    if read_only {
+        return Err(Error::Refused("Koneksi menjadi read-only"));
+    }
+    let current = prepare(b, plan.request)?;
+    if (plan.count, plan.source, plan.target)
+        != (
+            current.count,
+            current.source.clone(),
+            current.target.clone(),
+        )
+    {
+        return Err(Error::Refused("Queue berubah, minta konfirmasi baru"));
+    }
+    let r = current.request;
+    let q = &r.queue;
+    match &r.action {
+        Action::Purge => return Ok(b.purge(q)?),
+        Action::DeleteQueue => return Ok(b.delete(q)?),
+        Action::Configure(s) => return Ok(b.configure(q, s)?),
+        _ => {}
+    }
+    let transactional = current
+        .target
+        .as_ref()
+        .unwrap_or(&current.source)
+        .transactional;
+    let tx = transactional.then(|| b.begin()).transpose()?;
+    if let Action::Send(m) = &r.action {
+        b.send(q, m, tx.as_ref())?;
+    } else {
+        for (done, h) in r.selection.iter().enumerate() {
+            let step = || -> mq::Result<()> {
+                match &r.action {
+                    Action::Delete => b.remove(q, h.key, tx.as_ref())?,
+                    Action::Copy(dest) => {
+                        let m = b.read(q, h)?;
+                        b.send(dest, &m, tx.as_ref())?;
+                    }
+                    Action::Move(dest) => {
+                        let m = b.read(q, h)?;
+                        if let Some(t) = &tx {
+                            b.remove(q, h.key, Some(t))?;
+                            b.send(dest, &m, Some(t))?;
+                        } else {
+                            let id = b.send(dest, &m, None)?;
+                            b.verify_copy(dest, id, &m)?;
+                            b.remove(q, h.key, None)?;
+                        }
+                    }
+                    Action::Replace(m) => {
+                        b.remove(q, h.key, tx.as_ref())?;
+                        b.send(q, m, tx.as_ref())?;
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(())
+            };
+            if let Err(e) = step() {
+                if tx.is_some() {
+                    return Err(e.into());
+                }
+                return Err(Error::Partial {
+                    done,
+                    reason: e.to_string(),
+                });
+            }
+        }
+    }
+    if let Some(t) = tx {
+        b.commit(t)?
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub struct Windows;
+#[cfg(windows)]
+impl Backend for Windows {
+    type Tx = mq::Transaction;
+    fn begin(&self) -> mq::Result<Self::Tx> {
+        mq::Transaction::begin()
+    }
+    fn commit(&self, tx: Self::Tx) -> mq::Result<()> {
+        tx.commit()
+    }
+    fn settings(&self, q: &Queue) -> mq::Result<Settings> {
+        if !mq::format_name(&q.name)?.eq_ignore_ascii_case(&q.format) {
+            return Err(mq::Error::Invalid("Identitas queue berubah"));
+        }
+        mq::settings(&q.format)
+    }
+    fn count(&self, q: &Queue) -> mq::Result<u32> {
+        let _open = mq::Cursor::open(&q.format)?;
+        Ok(mq::stats(&q.host, &q.format)?.0)
+    }
+    fn read(&self, q: &Queue, h: &Header) -> mq::Result<Message> {
+        mq::peek(&q.format, h)
+    }
+    fn send(&self, q: &Queue, m: &Message, tx: Option<&Self::Tx>) -> mq::Result<[u8; 20]> {
+        mq::send(&q.format, m, tx)
+    }
+    fn remove(&self, q: &Queue, key: Key, tx: Option<&Self::Tx>) -> mq::Result<()> {
+        mq::remove(&q.format, key, tx)
+    }
+    fn verify_copy(&self, q: &Queue, id: [u8; 20], m: &Message) -> mq::Result<()> {
+        let mut cursor = mq::Cursor::open(&q.format)?;
+        for _ in 0..256 {
+            let rows = cursor.page(500)?;
+            if let Some(h) = rows.iter().find(|h| h.key.id == id) {
+                let copy = self.read(q, h)?;
+                if copy.body == m.body
+                    && copy.extension == m.extension
+                    && copy.header.label == m.header.label
+                    && copy.header.correlation == m.header.correlation
+                {
+                    return Ok(());
+                }
+                break;
+            }
+            if rows.len() < 500 {
+                break;
+            }
+        }
+        Err(mq::Error::Invalid(
+            "Salinan belum terverifikasi, sumber dipertahankan",
+        ))
+    }
+    fn purge(&self, q: &Queue) -> mq::Result<()> {
+        mq::purge(&q.format)
+    }
+    fn delete(&self, q: &Queue) -> mq::Result<()> {
+        mq::delete(&q.format)
+    }
+    fn configure(&self, q: &Queue, s: &Settings) -> mq::Result<()> {
+        mq::configure(&q.format, s)
+    }
+}
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,5 @@
 [workspace]
-members = ["msmq-sys"]
+members = ["msmq-sys","msmq-core"]
 resolver = "3"
 
 [workspace.package]
