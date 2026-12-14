@@ -1,6 +1,6 @@
 # VitoExplorer VE — inventaris MSMQ dan kriteria penerimaan
 
-**Implementasi bertahap · catatan uji di akhir dokumen.** Sasaran produk adalah pengelolaan Microsoft Message Queuing di Windows x64. Tabel memuat persyaratan dan usulan. Kelulusan aplikasi memerlukan verifikasi Windows.
+**VitoExplorer VE untuk Microsoft Message Queuing di Windows x64.** Tabel memuat persyaratan dan usulan. Rincian pengujian versi awal tersedia di [hasil verifikasi Windows](#hasil-verifikasi-windows). Catatan fase di bawah merekam kondisi pada saat masing-masing fase dikerjakan.
 
 ## Cara membaca hasil riset
 
@@ -166,6 +166,30 @@ Semua baris berikut adalah kriteria penerimaan dari U. Hasil aktual per fase ter
 | V09 | P0 | GitHub Actions pada Windows, rustfmt, clippy dengan -D warnings, test workspace, uji MSMQ terisolasi, build release x64 MSVC, kemas installer, uji pasang dan jalankan di Windows bersih. | Log tiap langkah, versi toolchain, status fitur MSMQ dan pemeriksaan EXE. Bila runner tidak mendukung MSMQ, perlukan runner Windows yang mendukungnya sebelum meluluskan integrasi. |
 | V10 | P0 | Rilis di repo VitoExplorer yang saat ini publik melalui tag versi setelah semua pemeriksaan wajib lulus. | Usulan satu aset unggahan `VitoExplorer-VE-Setup-x64.exe`, checksum pada catatan rilis. Arsip kode sumber otomatis GitHub terpisah dari aset unggahan. |
 
+## Hasil verifikasi Windows
+
+Pada 14 Desember 2026, GitHub Actions menjalankan [build main dari f8071bc](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49304318877) di Windows Server 2022. Total **29 tes lulus, 0 gagal**. Tes integrasi beratribut `ignore` dijalankan secara terpisah dengan `--ignored --test-threads=1 --nocapture`.
+
+- **18 tes msmq-core** mencakup mock, pembatalan, perubahan jumlah, perpindahan transactional, penanganan kegagalan, arsip, pratinjau, XPath, JSONPath, kirim massal dan NRBF.
+- **3 tes msmq-sys** memeriksa validasi nama, batas data dan kepemilikan buffer PROPVARIANT.
+- **3 tes input egui** memeriksa shortcut dalam mode read-only, Ctrl+X setelah filter dan Escape saat menulis pesan.
+- **5 tes integrasi MSMQ** memeriksa DACL, paging, Unicode, body 1 MiB, purge, queue yang sudah dihapus, transaksi serta kegagalan resolusi host. Log mencatat pembuatan dan penghapusan queue privat `test_ve_`. Pembacaan halaman pertama membutuhkan 2,17 ms dan peek 100.001 pesan membutuhkan 444,62 ms. Pengukuran ini dilakukan setelah pengisian, tanpa rendering UI, pada satu runner.
+- **Distribusi** lulus fmt, Clippy dengan peringatan sebagai error, kompilasi release MSVC x64, pembuatan installer Inno Setup, instalasi senyap dan pembukaan frame pertama dari program terpasang melalui `--smoke-test`.
+
+**Batas pengujian.** Sesi UI penuh dengan drag and drop, semua dialog perubahan data, jaringan AD, host remote nyata, refresh bersamaan dengan consumer dan penggunaan memori puncak **BELUM TERVERIFIKASI**. Mode smoke tidak membuka queue. Remote dan system queue hanya baca. Filter dan satu kolom kustom berlaku pada halaman aktif. Arsip definisi diterapkan ke queue yang sudah ada. Pengujian kirim massal menggunakan mock. Angka paging berasal dari tes cursor dan tidak mewakili laju kirim melalui UI.
+
+### Rilis v0.1.0
+
+[Run tag v0.1.0](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49305259431) pada commit `f8071bc` mengulangi 29 tes dengan 0 kegagalan. Lima tes integrasi selesai dalam 30,62 detik. Pembacaan halaman pertama memerlukan 2,42 ms dan seluruh 100.001 pesan 480,54 ms. Job verifikasi dan publikasi lulus.
+
+[GitHub Release](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v0.1.0) memiliki satu aset unggahan [VitoExplorer-VE-Setup-x64.exe](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v0.1.0/VitoExplorer-VE-Setup-x64.exe) berukuran 5.466.777 byte. File unduhan publik cocok dengan SHA-256 dari job verifikasi dan catatan rilis.
+
+```text
+f5e4c9bfb8551f32215d35028202651ce3fa125db2352d0459ce2acab911a7ab
+```
+
+Pembungkus installer Inno Setup berupa PE32. Program yang dikemas berasal dari `target/x86_64-pc-windows-msvc/release/vito-explorer.exe`. Aktifkan MSMQ sebelum memasang. Installer belum ditandatangani dengan sertifikat penerbit.
+
 ## Checklist fase
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.
@@ -175,7 +199,7 @@ Semua baris berikut adalah kriteria penerimaan dari U. Hasil aktual per fase ter
 - [ ] Fase 3 — UI P0 dan pengujian integrasi MSMQ.
 - [ ] Fase 4 — fitur P1 dan regresi.
 - [ ] Fase 5 — fitur P2 dan regresi.
-- [ ] Fase 6 — CI/CD, installer, pengujian Windows dan rilis tag.
+- [x] Fase 6 — CI/CD, installer, uji otomatis Windows dan rilis tag v0.1.0.
 
 Setiap fase memerlukan hasil uji aktual, pembaruan checklist dan commit. Bukti dokumentasi bukan bukti kelulusan fitur. Hasil pemeriksaan Fase 0 pada Linux menggunakan Python, Pandoc (GFM), curl dan REA CLI 7.1.0 pada 14 Desember 2026
 
@@ -207,7 +231,7 @@ Empat belas uji core dan dua uji sys lulus. Clippy MSVC lulus setelah tipe chann
 
 ### Fase 6 · catatan verifikasi
 
-Rust stable 1.100.1 di Linux. cargo fmt --all --check lulus. cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings lulus. cargo test --locked --workspace menghasilkan 18 uji core dan 2 uji sys lulus dengan 0 gagal. actionlint 1.7.12 lulus. Lima uji Windows masih BELUM TERVERIFIKASI, mencakup Unicode dan body besar, purge dan queue hilang, transaksi, akses ditolak, paging 100.001 pesan dan host tidak tersedia. Workflow Windows dirancang untuk menguji pemasangan dan peluncuran, lalu merilis satu installer VitoExplorer-VE-Setup-x64.exe lewat tag v0.1.0. Pada pemeriksaan lokal awal, build, pengujian UI dan rilis masih menunggu runner GitHub Windows. Remote dan system queue masih hanya-baca. Uji host tidak tersedia menggunakan domain .invalid. Pengujian pada jaringan AD nyata masih diperlukan.
+Rust stable 1.100.1 di Linux. cargo fmt --all --check lulus. cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings lulus. cargo test --locked --workspace menghasilkan 18 uji core dan 2 uji sys lulus dengan 0 gagal. actionlint 1.7.12 lulus. Saat pemeriksaan lokal awal, lima uji Windows masih BELUM TERVERIFIKASI, mencakup Unicode dan body besar, purge dan queue hilang, transaksi, akses ditolak, paging 100.001 pesan dan host tidak tersedia. Workflow Windows dirancang untuk menguji pemasangan dan peluncuran, lalu merilis satu installer VitoExplorer-VE-Setup-x64.exe lewat tag v0.1.0. Pada pemeriksaan lokal awal, build, pengujian UI dan rilis masih menunggu runner GitHub Windows. Remote dan system queue masih hanya-baca. Uji host tidak tersedia menggunakan domain .invalid. Pengujian pada jaringan AD nyata masih diperlukan.
 
 ### Validasi di GitHub Actions
 
@@ -217,7 +241,7 @@ Pemeriksaan ulang REA 7.1.0 setelah registrasi diperbarui menghasilkan `healthy=
 
 Run `49303652781` pada `9afb5ea` lulus pada langkah lima uji MSMQ dengan layanan Windows aktif. Cakupan mencakup penolakan peek oleh DACL, pembacaan 100.001 ID dalam halaman 500 tanpa konsumsi, label Unicode dan body 1 MiB, purge dan queue yang sudah dihapus, rollback dan commit transaksi lokal, serta kegagalan nama host .invalid. Uji tersebut membuktikan perilaku API pada fixture privat. UI interaktif, remote nyata dan AD masih **BELUM TERVERIFIKASI**.
 
-Tiga tes input egui ditambahkan untuk shortcut read-only, seleksi terfilter dan Ctrl+X, serta pembatalan lewat Escape. Pemeriksaan tipe dan Clippy target Windows lulus. Hasil eksekusi memerlukan run berikutnya.
+Ketiga tes input egui yang ditambahkan pada `f8071bc` telah lulus di Windows. Hasil run terbaru dirangkum di bagian hasil verifikasi Windows.
 
 <!-- refs -->
 
