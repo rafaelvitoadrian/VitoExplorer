@@ -199,6 +199,7 @@ fn bulk_validation_and_cancellation() {
     assert!(bulk::total(1, 0).is_err());
     let (b, mut r) = setup();
     r.action = Action::Bulk {
+        templates: None,
         repetitions: 3,
         delay: 0,
     };
@@ -216,6 +217,7 @@ fn bulk_stops_at_failed_send() {
     let (b, mut r) = setup();
     b.fail_send.set(true);
     r.action = Action::Bulk {
+        templates: None,
         repetitions: 3,
         delay: 0,
     };
@@ -252,4 +254,47 @@ fn replace_requires_transaction_and_one_selection() {
     b.transactional.set(true);
     execute(&b, prepare(&b, r).unwrap(), false).unwrap();
     assert_eq!(*b.calls.borrow(), ["begin", "remove", "send", "commit"]);
+}
+
+#[test]
+fn bulk_clipboard_preserves_source_and_refuses_read_only() {
+    let (b, mut r) = setup();
+    let mut origin = r.queue.clone();
+    origin.name = "test_clipboard".into();
+    origin.format = origin.name.clone();
+    origin.read_only = true;
+    r.action = Action::Bulk {
+        repetitions: 2,
+        delay: 0,
+        templates: Some(origin.clone()),
+    };
+    assert!(prepare(&b, r.clone()).is_err());
+    origin.read_only = false;
+    r.action = Action::Bulk {
+        repetitions: 2,
+        delay: 0,
+        templates: Some(origin),
+    };
+    let p = prepare(&b, r).unwrap();
+    assert!(p.description().contains("test_clipboard"));
+    execute(&b, p, false).unwrap();
+    assert_eq!((b.source.get(), b.target.get()), (2, 4));
+    assert!(!b.calls.borrow().contains(&"remove"));
+}
+
+#[test]
+fn replay_is_copy_only_and_requires_local_write_mode() {
+    let (b, mut r) = setup();
+    let mut journal = r.queue.clone();
+    journal.format.push_str(";JOURNAL");
+    journal.name.push_str(";JOURNAL");
+    r.action = Action::Replay(journal.clone());
+    let plan = prepare(&b, r.clone()).unwrap();
+    assert!(plan.description().contains("test_src;JOURNAL"));
+    execute(&b, plan, false).unwrap();
+    assert_eq!((b.source.get(), b.target.get()), (2, 2));
+    assert!(!b.calls.borrow().contains(&"remove"));
+    journal.read_only = true;
+    r.action = Action::Replay(journal);
+    assert!(prepare(&b, r).is_err());
 }

@@ -26,6 +26,55 @@ impl Session {
         let filtering =
             !self.filter.is_empty() || self.grid.filters.values().any(|p| !p.is_empty());
         let visible = self.visible();
+        if let Some(c) = self.grid.group {
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Clear grouping")
+                    .clicked()
+                {
+                    self.grid.group = None;
+                }
+                ui.strong(format!("Grouped by {}", self.grid.name(c)));
+                let mut runs = visible.chunk_by(|&a, &b| {
+                    let key = |i: usize| {
+                        grid::cell(
+                            &self.rows[i],
+                            i + self.page * self.grid.limit,
+                            c,
+                            self.values.get(i).map_or(&[][..], Vec::as_slice),
+                        )
+                    };
+                    key(a) == key(b)
+                });
+                for group in runs.by_ref().take(5) {
+                    let i = group[0];
+                    let label = grid::cell(
+                        &self.rows[i],
+                        i + self.page * self.grid.limit,
+                        c,
+                        self.values.get(i).map_or(&[][..], Vec::as_slice),
+                    );
+                    if ui
+                        .button(format!(
+                            "{} ({})",
+                            label.chars().take(14).collect::<String>(),
+                            group.len()
+                        ))
+                        .on_hover_text("Select group")
+                        .clicked()
+                    {
+                        self.selected.clear();
+                        self.anchor = None;
+                        self.preview = None;
+                        self.selected.extend(group);
+                    }
+                }
+                if runs.next().is_some() {
+                    ui.label("…");
+                }
+            });
+        }
         if filtering {
             ui.horizontal(|ui| {
                 if ui
@@ -122,6 +171,9 @@ impl Session {
                                         }
                                         if item(ui, "Sort descending", "", true) {
                                             self.grid.sort = Some((col, true))
+                                        }
+                                        if item(ui, "Group by this column", "", true) {
+                                            self.grid.group = Some(col)
                                         }
                                         if item(ui, "Clear sorting", "", true) {
                                             self.grid.sort = None
@@ -244,11 +296,29 @@ impl Session {
             self.preview = None;
             if self.selected.contains(&i) {
                 self.edit_after = detail;
-                self.dispatch(Job::Preview(q, self.rows[i].clone()));
+                self.dispatch(Job::Preview(q, self.rows[i].clone(), self.grid.compression));
             }
         }
     }
     pub(super) fn inspect(&mut self, ui: &mut Ui) {
+        egui::TopBottomPanel::bottom("payload-tabs")
+            .frame(band())
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.extension, false, "Message Body");
+                    ui.selectable_value(&mut self.extension, true, "Extension");
+                    if ui.button("Properties").clicked() {
+                        self.extension = false;
+                        self.view = 0;
+                        self.auto_view = false;
+                    }
+                });
+            });
+        let current = if self.extension {
+            &mut self.ext_view
+        } else {
+            &mut self.view
+        };
         band().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -256,57 +326,66 @@ impl Session {
                     (1, "Text"),
                     (6, "Hex"),
                     (4, "XML"),
+                    (7, ".Net Binary"),
                     (5, "JSON"),
                     (2, "UTF-16 LE"),
                     (3, "UTF-16 BE"),
-                    (7, "Extension"),
-                    (0, "Properties"),
                 ] {
-                    if ui.selectable_value(&mut self.view, i, label).clicked() {
-                        self.auto_view = false
+                    if ui.selectable_value(current, i, label).clicked() && !self.extension {
+                        self.auto_view = false;
                     }
                 }
                 ui.separator();
-                ui.checkbox(&mut self.auto_view, "Auto");
-                if matches!(self.view, 4 | 5) {
-                    ui.checkbox(&mut self.grid.pretty, "Pretty formatting");
+                if !self.extension {
+                    ui.checkbox(&mut self.auto_view, "Auto");
                 }
                 if self.preview.is_some() && ui.button("View/Edit…").clicked() {
                     self.dialog = Some(Dialog::Detail)
                 }
             });
+            if matches!(*current, 4 | 5) {
+                ui.checkbox(&mut self.grid.pretty, "Pretty formatting");
+            }
         });
         let Some(p) = &self.preview else {
             ui.add_space(10.);
             ui.weak("  Select a message to preview its body and properties.");
             return;
         };
-        if msmq_core::likely_nrbf(&p.msg.body) {
+        if self.grid.compression != Compression::None {
+            ui.label(format!("Body compression   {:?}", self.grid.compression));
+        }
+        if let Some(w) = &p.warning {
+            ui.colored_label(Color32::GOLD, w);
+        }
+        if p.binary {
             ui.colored_label(
                 Color32::GOLD,
                 "Possible .NET BinaryFormatter / NRBF · read-only · no deserialization",
             );
         }
-        if p.msg.body.len() > 65536 || p.msg.extension.len() > 16384 {
-            ui.colored_label(
-                Color32::GOLD,
-                "Preview limited to 64 KiB of body and 16 KiB of extension.",
-            );
+        if p.msg.extension.len() > 16384 {
+            ui.colored_label(Color32::GOLD, "Extension preview limited to 16 KiB.");
         }
-        let index = if matches!(self.view, 4 | 5) && !self.grid.pretty {
-            1
+        let index = if matches!(*current, 4 | 5) && !self.grid.pretty {
+            8
         } else {
-            self.view
+            *current
         };
-        let text = &p.views[index].1;
+        let text = if self.extension {
+            &p.extension[index].1
+        } else {
+            &p.views[index].1
+        };
+
         ScrollArea::both()
-            .id_salt(("body", p.msg.header.key, self.view))
+            .id_salt(("body", p.msg.header.key, self.extension, *current))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(4.);
-                if matches!(self.view, 4 | 5) && text.len() < 65537 {
+                if matches!(*current, 4 | 5) && text.len() < 65537 {
                     ui.add(
-                        egui::Label::new(highlight(text, self.view == 4))
+                        egui::Label::new(highlight(text, *current == 4))
                             .selectable(true)
                             .extend(),
                     );

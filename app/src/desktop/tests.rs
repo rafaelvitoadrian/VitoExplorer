@@ -175,3 +175,73 @@ fn docked_table_and_body_render_at_minimum_size() {
     }
     assert!(!app.sessions[0].busy);
 }
+
+#[test]
+fn view_cache_tracks_filter_group_and_page_identity() {
+    let mut s = session(&Context::default());
+    s.grid.group = Some(1);
+    s.grid.filters.insert(1, "pesan%".into());
+    assert_eq!(s.visible(), [2, 0]);
+    s.grid.filters.insert(1, "lain".into());
+    assert_eq!(s.visible(), [1]);
+    s.reset();
+    assert!(s.visible().is_empty());
+}
+
+#[test]
+fn binary_preview_cannot_enter_edit_mode() {
+    let ctx = Context::default();
+    let mut s = session(&ctx);
+    s.read_only = false;
+    s.selected.insert(0);
+    let body = vec![0, 3, 0, 0, 0, 255, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 0];
+    let m = Message {
+        header: s.rows[0].clone(),
+        body: Compression::GZip.encode(body).unwrap(),
+        extension: vec![],
+    };
+    let p = Preview::decode(m, Compression::GZip);
+    assert!(p.binary && !p.editable);
+    s.preview = Some(Box::new(p));
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let (_, editable, _, _) = s.fields(ui, &mut Dialog::Detail);
+            assert!(!editable);
+        });
+    });
+    assert!(!s.busy);
+}
+
+#[test]
+fn dialog_gallery_renders_and_escape_cancels() {
+    let ctx = Context::default();
+    theme(&ctx);
+    let mut s = session(&ctx);
+    for dlg in [
+        Dialog::About,
+        Dialog::Columns(View::default()),
+        Dialog::Filters(View::default(), String::new()),
+        Dialog::Views,
+        Dialog::SaveView("Test".into()),
+        Dialog::Props(Settings::default()),
+        Dialog::Create {
+            label: "test_example".into(),
+            private: true,
+            tx: false,
+        },
+        Dialog::Bulk {
+            repetitions: 1,
+            delay: 100,
+            clipboard: false,
+        },
+        Dialog::Edit {
+            label: "Sample".into(),
+            body: "test".into(),
+            keep: true,
+        },
+    ] {
+        s.dialog = Some(dlg);
+        press(&ctx, &mut s, Key::Escape, false);
+        assert!(s.dialog.is_none() && !s.busy);
+    }
+}

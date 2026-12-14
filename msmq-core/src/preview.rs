@@ -1,6 +1,10 @@
 use super::Message;
 pub struct Preview {
     pub msg: Message,
+    pub binary: bool,
+    pub editable: bool,
+    pub warning: Option<String>,
+    pub extension: Vec<(&'static str, String)>,
     pub views: Vec<(&'static str, String)>,
 }
 fn utf16(bytes: &[u8], be: bool) -> String {
@@ -49,28 +53,70 @@ fn render_xml(s: &str) -> String {
     }
     String::from_utf8_lossy(&writer.into_inner()).into()
 }
+fn formats(body: &[u8], props: String) -> Vec<(&'static str, String)> {
+    let text = String::from_utf8_lossy(body).into_owned();
+    let le = utf16(body, false);
+    let be = utf16(body, true);
+    let decoded = match body {
+        [0xff, 0xfe, ..] => &le,
+        [0xfe, 0xff, ..] => &be,
+        _ => &text,
+    };
+    let json = serde_json::from_str::<serde_json::Value>(decoded.trim_start_matches('\u{feff}'))
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or_else(|e| e.to_string());
+    let xml = render_xml(decoded);
+    let hex = body
+        .chunks(16)
+        .enumerate()
+        .map(|(i, c)| format!("{:08x}  {c:02x?}", i * 16))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let binary = if crate::likely_nrbf(body) {
+        let field = |start| i32::from_le_bytes(body[start..start + 4].try_into().unwrap());
+        format!(
+            "Possible NRBF SerializedStreamHeader\nRoot ID        {}\nHeader ID      {}\nMajor version  {}\nMinor version  {}\n\nOnly the 17-byte header was read. No .NET types were loaded.",
+            field(1),
+            field(5),
+            field(9),
+            field(13)
+        )
+    } else {
+        "No NRBF stream header detected.".into()
+    };
+    let raw = decoded.clone();
+    vec![
+        ("Properties", props),
+        ("UTF-8", text),
+        ("UTF-16 LE", le),
+        ("UTF-16 BE", be),
+        ("XML", xml),
+        ("JSON", json),
+        ("Hex", hex),
+        (".NET Binary", binary),
+        ("Original", raw),
+    ]
+}
 impl Preview {
     pub fn new(msg: Message) -> Self {
-        let body = &msg.body[..msg.body.len().min(65536)];
-        let text = String::from_utf8_lossy(body).into_owned();
-        let le = utf16(body, false);
-        let be = utf16(body, true);
-        let decoded = match body {
-            [0xff, 0xfe, ..] => &le,
-            [0xfe, 0xff, ..] => &be,
-            _ => &text,
-        };
-        let json =
-            serde_json::from_str::<serde_json::Value>(decoded.trim_start_matches('\u{feff}'))
-                .and_then(|v| serde_json::to_string_pretty(&v))
-                .unwrap_or_else(|e| e.to_string());
-        let xml = render_xml(decoded);
-        let hex = body
-            .chunks(16)
-            .enumerate()
-            .map(|(i, c)| format!("{:08x}  {c:02x?}", i * 16))
-            .collect::<Vec<_>>()
-            .join("\n");
+        Self::decode(msg, crate::compression::Compression::None)
+    }
+    pub fn decode(msg: Message, mode: crate::compression::Compression) -> Self {
+        let result = mode.decode(&msg.body);
+        let mut warning = result
+            .as_ref()
+            .err()
+            .map(|e| format!("{e}. Showing original bytes."));
+        let decoded = result.as_deref().unwrap_or(&msg.body);
+        let binary = crate::likely_nrbf(decoded) || crate::likely_nrbf(&msg.body);
+        let editable = warning.is_none()
+            && !binary
+            && decoded.len() <= 65536
+            && std::str::from_utf8(decoded).is_ok();
+        if warning.is_none() && decoded.len() > 65536 {
+            warning = Some("Body preview limited to 64 KiB.".into())
+        }
+        let body = &decoded[..decoded.len().min(65536)];
         let h = &msg.header;
         let hex_id = |bytes: &[u8]| {
             bytes
@@ -101,18 +147,21 @@ impl Preview {
             h.time_to_reach_queue,
             h.time_to_be_received
         );
-        let ext = format!("{:02x?}", &msg.extension[..msg.extension.len().min(16384)]);
-        let views = vec![
-            ("Properti", props),
-            ("UTF-8", text),
-            ("UTF-16 LE", le),
-            ("UTF-16 BE", be),
-            ("XML", xml),
-            ("JSON", json),
-            ("Hex", hex),
-            ("Extension", ext),
-        ];
-        Self { msg, views }
+        let ext = &msg.extension[..msg.extension.len().min(16384)];
+        let extension = formats(
+            ext,
+            format!("Extension       {} bytes", msg.extension.len()),
+        );
+        let mut views = formats(body, props);
+        views.push(("Extension", extension[6].1.clone()));
+        Self {
+            msg,
+            binary,
+            editable,
+            warning,
+            views,
+            extension,
+        }
     }
 }
 
@@ -141,4 +190,18 @@ mod tests {
         assert!(render_xml(&"<x>".repeat(65)).contains("Batas"));
         assert!(utf16(&[0], false).contains("ganjil"));
     }
+}
+
+#[test]
+fn extension_formats_and_safe_nrbf_header() {
+    let mut m = Message {
+        extension: br#"{"id":123}"#.to_vec(),
+        ..Default::default()
+    };
+    m.body
+        .extend([0, 3, 0, 0, 0, 255, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 0]);
+    let p = Preview::new(m);
+    assert!(p.views[7].1.contains("Root ID        3"));
+    assert!(p.extension[5].1.contains("123"));
+    assert!(p.extension[6].1.contains("7b"));
 }

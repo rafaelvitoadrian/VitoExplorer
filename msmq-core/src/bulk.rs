@@ -36,11 +36,18 @@ pub(super) fn send<B: Backend>(
     progress: &Progress,
 ) -> Result<()> {
     let q = &request.queue;
+    let source = match &request.action {
+        Action::Bulk {
+            templates: Some(origin),
+            ..
+        } => origin,
+        _ => q,
+    };
     let count = total(request.selection.len(), repetitions)?;
     let mut templates = Vec::new();
     let mut size = 0;
     for h in &request.selection {
-        let m = b.read(q, h)?;
+        let m = b.read(source, h)?;
         size += m.body.len() + m.extension.len();
         if size > archive::MAX_PAYLOAD {
             return Err(Error::Refused("Template di atas 12 MiB"));

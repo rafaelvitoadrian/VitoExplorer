@@ -33,6 +33,10 @@ pub struct View {
     pub auto: bool,
     pub seconds: u64,
     pub pretty: bool,
+    #[serde(default)]
+    pub compression: crate::compression::Compression,
+    #[serde(default)]
+    pub group: Option<usize>,
 }
 impl Default for View {
     fn default() -> Self {
@@ -46,6 +50,8 @@ impl Default for View {
             auto: false,
             seconds: 10,
             pretty: true,
+            compression: Default::default(),
+            group: None,
         }
     }
 }
@@ -167,6 +173,7 @@ impl View {
     pub fn validate(&self) -> Result<()> {
         let end = CUSTOM + self.custom.len();
         if self.custom.len() > 6
+            || self.group.is_some_and(|c| c >= end)
             || self.columns.is_empty()
             || self.columns.len() > end
             || self
@@ -242,12 +249,18 @@ impl View {
             if rows.first().and_then(|h| number(h, 0, c)).is_some() {
                 indices.sort_by_key(|&i| number(&rows[i], base + i, c))
             } else {
+                if let Some(c) = self.group {
+                    indices.sort_by_cached_key(|&i| cell(&rows[i], base + i, c, extra(i)));
+                }
                 indices
                     .sort_by_cached_key(|&i| cell(&rows[i], base + i, c, extra(i)).to_lowercase())
             }
             if desc {
                 indices.reverse()
             }
+        }
+        if let Some(c) = self.group {
+            indices.sort_by_cached_key(|&i| cell(&rows[i], base + i, c, extra(i)));
         }
         indices
     }

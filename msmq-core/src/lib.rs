@@ -2,6 +2,7 @@
 pub mod archive;
 pub mod bulk;
 pub mod column;
+pub mod compression;
 pub mod exchange;
 pub mod grid;
 pub mod preview;
@@ -29,6 +30,14 @@ pub struct Queue {
     pub read_only: bool,
 }
 impl Queue {
+    pub fn replay_source(&self) -> bool {
+        self.host == "."
+            && !self.read_only
+            && self
+                .format
+                .rsplit_once(';')
+                .is_some_and(|(_, suffix)| matches!(suffix, "JOURNAL" | "DEADLETTER" | "DEADXACT"))
+    }
     pub fn writable(&self) -> Result<()> {
         if self.read_only {
             return Err(Error::Refused("Koneksi read-only"));
@@ -47,8 +56,16 @@ impl Queue {
 #[derive(Clone, Debug)]
 pub enum Action {
     Restore(Vec<Message>),
-    Permissions { before: String, after: String },
-    Bulk { repetitions: usize, delay: u64 },
+    Replay(Queue),
+    Permissions {
+        before: String,
+        after: String,
+    },
+    Bulk {
+        repetitions: usize,
+        delay: u64,
+        templates: Option<Queue>,
+    },
     Purge,
     DeleteQueue,
     Configure(Settings),
@@ -79,13 +96,22 @@ impl Plan {
         let r = &self.request;
         let n = r.selection.len();
         let op = match &r.action {
-            Action::Bulk { repetitions, delay } => format!(
-                "Kirim {} pesan ke queue ini dari {n} template, jeda {delay} ms. Setiap pesan dikirim terpisah. Batal hanya menghentikan sisanya.",
-                n * repetitions
+            Action::Bulk {
+                repetitions,
+                delay,
+                templates,
+            } => format!(
+                "Kirim {} pesan ke queue ini dari {n} template di {}, jeda {delay} ms. Setiap pesan dikirim terpisah. Batal hanya menghentikan sisanya.",
+                n * repetitions,
+                templates.as_ref().unwrap_or(&r.queue).name
             ),
             Action::Purge => format!("Purge seluruh {} pesan", self.count),
             Action::DeleteQueue => format!("Hapus queue beserta {} pesan", self.count),
             Action::Configure(s) => format!("Ubah properti dari {:?} ke {s:?}", self.source),
+            Action::Replay(origin) => format!(
+                "Kirim ulang {n} pesan dari {}. Pesan asli tetap ada.",
+                origin.name
+            ),
             Action::Restore(items) => format!("Muat {} pesan dari file", items.len()),
             Action::Permissions { before, after } => {
                 format!("Ubah DACL\nSemula: {before}\nMenjadi: {after}")
@@ -106,6 +132,7 @@ impl Plan {
                 | Action::Copy(_)
                 | Action::Replace(_)
                 | Action::Send(_)
+                | Action::Replay(_)
                 | Action::Restore(_)
                 | Action::Bulk { .. }
         ) {
@@ -143,12 +170,25 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
     q.writable()?;
     let source = b.settings(q)?;
     let target = match &request.action {
-        Action::Bulk { repetitions, delay } => {
+        Action::Bulk {
+            repetitions,
+            delay,
+            templates,
+        } => {
             bulk::total(request.selection.len(), *repetitions)?;
+            if let Some(origin) = templates {
+                origin.writable()?;
+            }
             if *delay > 60000 {
                 return Err(Error::Refused("Maksimal jeda 60 detik"));
             }
-            None
+            templates
+                .as_ref()
+                .map(|source| b.settings(source))
+                .transpose()?
+        }
+        Action::Replay(origin) if !origin.replay_source() => {
+            return Err(Error::Refused("Pilih journal atau dead-letter lokal"));
         }
         Action::Restore(items) => {
             if items.is_empty() {
@@ -195,7 +235,7 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
     };
     if matches!(
         request.action,
-        Action::Move(_) | Action::Copy(_) | Action::Delete | Action::Replace(_)
+        Action::Move(_) | Action::Copy(_) | Action::Delete | Action::Replace(_) | Action::Replay(_)
     ) {
         let mut unique = HashSet::new();
         if request.selection.is_empty()
@@ -242,7 +282,9 @@ pub fn execute_with_progress<B: Backend>(
     let r = current.request;
     let q = &r.queue;
     match &r.action {
-        Action::Bulk { repetitions, delay } => {
+        Action::Bulk {
+            repetitions, delay, ..
+        } => {
             return bulk::send(
                 b,
                 &r,
@@ -282,6 +324,10 @@ pub fn execute_with_progress<B: Backend>(
         for (done, h) in r.selection.iter().enumerate() {
             let step = || -> mq::Result<()> {
                 match &r.action {
+                    Action::Replay(origin) => {
+                        let m = b.read(origin, h)?;
+                        b.send(q, &m, tx.as_ref())?;
+                    }
                     Action::Delete => b.remove(q, h.key, tx.as_ref())?,
                     Action::Copy(dest) => {
                         let m = b.read(q, h)?;

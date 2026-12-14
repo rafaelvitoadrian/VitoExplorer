@@ -20,7 +20,8 @@ pub struct Entry {
 pub enum Job {
     Refresh(String, bool),
     Page(Queue, usize, View),
-    Preview(Queue, Header),
+    Preview(Queue, Header, Compression),
+    SubmitText(Request, Compression),
     Review(Request),
     Apply(Plan),
     Create(String, bool),
@@ -152,12 +153,15 @@ impl Pages {
                 } else {
                     None
                 };
+                let body = msg
+                    .as_ref()
+                    .and_then(|m| view.compression.decode(&m.body).ok());
                 values.push(
                     queries
                         .iter()
                         .map(|c| {
-                            msg.as_ref()
-                                .and_then(|m| c.extract(&m.body))
+                            body.as_ref()
+                                .and_then(|data| c.extract(data))
                                 .unwrap_or_default()
                         })
                         .collect(),
@@ -355,7 +359,17 @@ fn process(
         }
         Job::Refresh(host, read_only) => tree(host, read_only),
         Job::Page(q, index, view) => pages.load(q, index, view)?,
-        Job::Preview(q, h) => Update::Preview(Box::new(Preview::new(b.read(&q, &h)?))),
+        Job::Preview(q, h, mode) => {
+            Update::Preview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
+        }
+        Job::SubmitText(mut r, mode) => {
+            let (Action::Send(m) | Action::Replace(m)) = &mut r.action else {
+                return Err(Error::Refused("Expected message"));
+            };
+            m.body = mode.encode(std::mem::take(&mut m.body))?;
+            m.header.size = m.body.len() as u32;
+            Update::Review(Box::new(msmq_core::prepare(&b, r)?))
+        }
         Job::Review(r) => Update::Review(Box::new(msmq_core::prepare(&b, r)?)),
         Job::Apply(plan) => {
             pages.cursor = None;

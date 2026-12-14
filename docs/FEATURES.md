@@ -196,6 +196,16 @@ Tahap data — 21 tes msmq-core dan Clippy lulus di Linux. Mencakup filter kolom
 
 Tahap antarmuka — 23 tes portabel, pemeriksaan format, Clippy MSVC dan actionlint lulus. Enam tes egui dengan worker simulasi lulus. Render uji memakai data sintetis tanpa akses queue. Perintah Windows, statistik journal dan installer baru menunggu GitHub Actions.
 
+### Cakupan MSMQ 0.2.0
+
+- L01–L06, M01–M02, M04–M08, C01–C05, K01–K05 dan K07–K09 diterapkan sebagian atau seluruhnya. Acuan visual utama [gambar MSMQ resmi][shot], [jendela][window], [toolbar View][viewpic], [shortcut][keys] dan [tab][tabs]. Lihat [render egui dengan data simulasi](https://github.com/rafaelvitoadrian/VitoExplorer/blob/main/docs/msmq-preview.png). Simulasi memakai worker pengganti dan rasterisasi perangkat lunak, tanpa koneksi Windows. Aplikasi terpasang tidak menyertakan data contoh.
+- Tree komputer, Outgoing Queues (ringkasan), Public saat AD tersedia, Private, System dan Journals. Pilih grup untuk tabel queue. Buka queue dengan Ctrl+klik, klik tengah atau klik ganda dari tabel. Ctrl+T/W dan Ctrl+Tab mengelola tab pada komputer aktif. F5 memuat ulang, Alt+Enter membuka properti. Interval untuk daftar queue dan pesan diatur terpisah.
+- Tabel virtual dengan 10, 100, 500, 1.000 atau 10.000 pesan per halaman. Klik judul untuk mengurutkan, klik kanan untuk pengelompokan, Ctrl+F untuk filter AND/OR. Kolom kustom hingga enam ekspresi XPath, JSONPath atau regex berawalan `re:`. Ctrl+Shift+S dan Ctrl+Shift+V menyimpan dan memilih tampilan. Pengaturan tampilan dan filter kolom disimpan lokal per komputer. Pencarian bebas hanya berlaku selama tab terbuka.
+- Text, Hex, XML, JSON, UTF-16, Properties dan Extension. Deteksi NRBF hanya membaca header. GZip dan Deflate dibatasi 4 MiB setelah dekompresi, editor hanya UTF-8 sampai 64 KiB. Simpan/muat arsip VE, body mentah dan CSV VE. Operasi salin, pindah, impor dan arsip mempertahankan byte asli. Pengaturan kompresi berlaku untuk pratinjau, kolom kustom, pesan teks baru dan edit.
+- Kirim ulang dari journal atau dead-letter lokal hanya ke tujuan lokal terpilih sesudah konfirmasi. Sumber dipertahankan. Bulk Paste memakai seleksi atau clipboard internal pada komputer yang sama. Maksimum 100.000 kiriman per batch, satu transaksi per pengiriman bila queue transactional.
+- Batas kesetaraan — belum ada dukungan format privat .mq, WCF biner, pemuatan assembly .NET, subqueue move, penyeimbang beban, proyek dan folder kustom, seluruh preferensi, mutasi remote atau drag antarjendela. Sistem dan remote hanya baca. Penyortiran, filter dan grup berlaku pada halaman yang dimuat. Semua alur interaktif dan pengujian AD produksi **BELUM TERVERIFIKASI**. Lihat [batas MSMQ][limits], [pesan][messages], [tampilan][views], [format file][export], [kompresi][compress] dan [bulk][bulk].
+- Pemeriksaan awal tahap akhir — 25 tes core, 2 tes sys portabel, 9 tes egui simulasi, fmt dan Clippy target MSVC lulus. Uji ulang Windows dan penerbitan tag dicatat setelah selesai.
+
 ## Checklist fase
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.

@@ -3,6 +3,7 @@ use quick_xml::{Reader, events::Event};
 use serde_json_path::JsonPath;
 pub enum Column {
     Json(JsonPath),
+    Pattern(regex::Regex),
     Xml(sxd_xpath::XPath),
 }
 impl Column {
@@ -11,7 +12,13 @@ impl Column {
         if query.is_empty() || query.len() > 512 {
             return Err(error);
         }
-        if query.starts_with('$') {
+        if let Some(expression) = query.strip_prefix("re:") {
+            regex::RegexBuilder::new(expression)
+                .size_limit(1024 * 1024)
+                .build()
+                .map(Self::Pattern)
+                .map_err(|_| error)
+        } else if query.starts_with('$') {
             JsonPath::parse(query).map(Self::Json).map_err(|_| error)
         } else {
             sxd_xpath::Factory::new()
@@ -30,6 +37,14 @@ impl Column {
             .ok()?
             .trim_start_matches('\u{feff}');
         let text = match self {
+            Self::Pattern(q) => {
+                let captures = q.captures(input)?;
+                captures
+                    .get(1)
+                    .or_else(|| captures.get(0))?
+                    .as_str()
+                    .to_owned()
+            }
             Self::Json(q) => {
                 let value = serde_json::from_str(input).ok()?;
                 let v = q.query(&value).first()?;
@@ -93,6 +108,13 @@ mod tests {
     }
     #[test]
     fn invalid_and_untrusted() {
+        assert_eq!(
+            Column::parse("re:id=([0-9]+)")
+                .unwrap()
+                .extract(b"id=314")
+                .as_deref(),
+            Some("314")
+        );
         assert!(Column::parse("$[").is_err());
         assert!(
             Column::parse("/x")

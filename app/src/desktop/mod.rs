@@ -5,6 +5,7 @@ mod messages;
 mod shell;
 mod worker;
 use look::*;
+use msmq_core::compression::Compression;
 use msmq_core::grid::{self, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -114,6 +115,7 @@ enum Dialog {
     Destination(bool),
 
     Bulk {
+        clipboard: bool,
         repetitions: usize,
         delay: u64,
     },
@@ -146,7 +148,13 @@ struct Transfer {
     rows: Vec<Header>,
     cut: bool,
 }
+struct SelectionOrder {
+    view: View,
+    query: String,
+    rows: Vec<usize>,
+}
 struct Session {
+    order: std::cell::RefCell<Option<SelectionOrder>>,
     clipboard: Option<Transfer>,
     worker: Worker,
     host: String,
@@ -162,6 +170,7 @@ struct Session {
     grid: View,
     db: Library,
     initializing: bool,
+    reload_after_refresh: bool,
     last_load: Instant,
     loaded: String,
     seconds: u64,
@@ -177,6 +186,8 @@ struct Session {
     rebuild: bool,
     edit_after: bool,
     auto_view: bool,
+    extension: bool,
+    ext_view: usize,
     recent: BTreeSet<usize>,
 
     selected: BTreeSet<usize>,
@@ -192,6 +203,7 @@ struct Session {
 impl Session {
     fn new(ctx: &egui::Context, host: String, connect: bool) -> Self {
         let mut s = Self {
+            order: Default::default(),
             clipboard: None,
             worker: Worker::new(ctx.clone()),
             host,
@@ -206,6 +218,7 @@ impl Session {
             grid: View::default(),
             db: Library::default(),
             initializing: connect,
+            reload_after_refresh: false,
             last_load: Instant::now(),
             loaded: String::new(),
             seconds: 10,
@@ -221,11 +234,13 @@ impl Session {
             rebuild: false,
             edit_after: false,
             auto_view: true,
+            extension: false,
+            ext_view: 6,
             recent: BTreeSet::new(),
             values: vec![],
             selected: BTreeSet::new(),
             preview: None,
-            view: 0,
+            view: 1,
             dialog: None,
             status: String::new(),
             diagnostics: String::new(),
@@ -253,6 +268,7 @@ impl Session {
     fn reset(&mut self) {
         self.selected.clear();
         self.preview = None;
+        *self.order.get_mut() = None;
         self.rows.clear();
         self.values.clear();
         self.anchor = None;
@@ -312,6 +328,16 @@ impl Session {
                     }
                     self.queue_mark = None;
                     self.entries = entries;
+                    if std::mem::take(&mut self.reload_after_refresh)
+                        && let Some(q) = &self.queue
+                    {
+                        if self.entries.iter().any(|e| e.queue == *q) {
+                            self.load(0)
+                        } else {
+                            self.queue = None;
+                            self.status.push_str(" Queue no longer listed.")
+                        }
+                    }
                     self.diagnostics = errors;
                     self.last_refresh = Instant::now();
                 }
@@ -348,8 +374,8 @@ impl Session {
                 Ok(Update::Preview(value)) => {
                     if self.auto_view {
                         let text = value.views[1].1.trim_start_matches('\u{feff}').trim_start();
-                        self.view = if msmq_core::likely_nrbf(&value.msg.body) {
-                            6
+                        self.view = if value.binary {
+                            7
                         } else if text.starts_with('<') {
                             4
                         } else if text.starts_with(['{', '[']) {
@@ -372,11 +398,8 @@ impl Session {
                     self.reset();
                     self.clipboard = None;
                     self.destination = None;
-                    if self.queue.is_some() {
-                        self.load(0)
-                    } else {
-                        self.refresh()
-                    }
+                    self.reload_after_refresh = true;
+                    self.refresh()
                 }
                 Ok(Update::Review(plan)) => self.dialog = Some(Dialog::Confirm(plan)),
                 Ok(Update::Properties(s)) => self.dialog = Some(Dialog::Props(s)),
@@ -407,6 +430,18 @@ impl Session {
             .iter()
             .filter_map(|&i| self.rows.get(i).cloned())
             .collect()
+    }
+    fn submit_text(&mut self, action: Action) {
+        if let Some(queue) = self.queue.clone() {
+            self.dispatch(Job::SubmitText(
+                Request {
+                    queue,
+                    selection: self.selection(),
+                    action,
+                },
+                self.grid.compression,
+            ));
+        }
     }
     fn review(&mut self, action: Action) {
         if let Some(queue) = self.queue.clone() {
@@ -534,8 +569,23 @@ impl Session {
         self.refresh();
     }
     fn visible(&self) -> Vec<usize> {
-        self.grid
-            .indices(&self.rows, &self.values, self.page, &self.filter)
+        // Pages are immutable until reset. Never reorder the underlying MSMQ headers.
+        let mut cache = self.order.borrow_mut();
+        if let Some(item) = cache.as_ref()
+            && item.view == self.grid
+            && item.query == self.filter
+        {
+            return item.rows.clone();
+        }
+        let rows = self
+            .grid
+            .indices(&self.rows, &self.values, self.page, &self.filter);
+        *cache = Some(SelectionOrder {
+            view: self.grid.clone(),
+            query: self.filter.clone(),
+            rows: rows.clone(),
+        });
+        rows
     }
     fn clear_selection(&mut self) {
         self.selected.clear();

@@ -56,6 +56,7 @@ impl Session {
             Reload | Columns | Filters | Select => true,
             Edit => self.selected.len() == 1,
             Save | ExportBody | ExportCsv => sel,
+            Bulk => self.can_write() && (sel || self.clipboard.as_ref().is_some_and(|t| !t.cut)),
             Paste => self.can_write() && self.clipboard.is_some(),
             Compose | Load | ImportCsv | ImportBody => self.can_write(),
             Back => self.can_write() && self.tx == Some(true) && self.selected.len() == 1,
@@ -71,7 +72,7 @@ impl Session {
             Edit => {
                 let h = self.selection().remove(0);
                 self.edit_after = true;
-                self.dispatch(Job::Preview(q, h))
+                self.dispatch(Job::Preview(q, h, self.grid.compression))
             }
             Compose => {
                 self.dialog = Some(Dialog::Compose {
@@ -109,6 +110,7 @@ impl Session {
             }
             Bulk => {
                 self.dialog = Some(Dialog::Bulk {
+                    clipboard: self.clipboard.as_ref().is_some_and(|t| !t.cut),
                     repetitions: 1,
                     delay: 100,
                 })
@@ -198,14 +200,41 @@ impl Session {
             self.apply_saved();
         }
     }
+    fn compression_menu(&mut self, ui: &mut Ui) {
+        let current = self.grid.compression;
+        ui.menu_button("Body Compression",|ui|{
+            for mode in [Compression::None,Compression::GZip,Compression::Deflate]{
+                if ui.selectable_value(&mut self.grid.compression,mode,format!("{mode:?}")).clicked(){ui.close()}
+            }
+            ui.label("Applies to previews, custom columns, new and edited text. Copy, move and archives preserve raw bytes.");
+        });
+        if current != self.grid.compression {
+            self.reset();
+            self.load(0);
+        }
+    }
     pub fn message_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(210.);
+        if self.queue.as_ref().is_some_and(Queue::replay_source)
+            && item(
+                ui,
+                "Requeue to…",
+                "",
+                !self.selected.is_empty() && !self.read_only,
+            )
+        {
+            self.destination = None;
+            self.dialog = Some(Dialog::Destination(false));
+        }
         for &(c, label, key, _) in MESSAGES {
             if matches!(
                 c,
                 Cut | CopyTo | ImportBody | ImportCsv | Select | Columns | Reload
             ) {
                 ui.separator();
+            }
+            if matches!(c, Reload) && self.queue.is_some() {
+                self.compression_menu(ui);
             }
             if item(ui, label, key, self.enabled(c)) {
                 self.execute_cmd(c)
@@ -214,6 +243,9 @@ impl Session {
     }
     pub fn view_menu(&mut self, ui: &mut Ui) {
         let active = self.queue.is_some();
+        if active {
+            self.compression_menu(ui);
+        }
         if item(ui, "Select View…", "Ctrl+Shift+V", active) {
             self.dialog = Some(Dialog::Views)
         }
