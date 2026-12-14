@@ -151,7 +151,7 @@ Untuk setiap aksi destruktif, tampilkan komputer, nama lengkap queue, jumlah ter
 
 ## Rencana pembuktian dan rilis
 
-Semua baris berikut adalah kriteria penerimaan dari U. Status eksekusi aplikasi, Windows runner dan MSMQ nyata **BELUM TERVERIFIKASI**.
+Semua baris berikut adalah kriteria penerimaan dari U. Hasil aktual per fase tercatat setelah tabel. Skenario tanpa hasil masih **BELUM TERVERIFIKASI**.
 
 | ID | Prioritas | Uji yang harus dijalankan | Bukti lulus yang diperlukan |
 |---|---|---|---|
@@ -170,8 +170,8 @@ Semua baris berikut adalah kriteria penerimaan dari U. Status eksekusi aplikasi,
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.
 - [x] Persetujuan melanjutkan setelah Fase 0. Build EXE hanya melalui Windows runner GitHub.
-- [ ] Fase 1 — msmq-sys dan uji Windows.
-- [ ] Fase 2 — msmq-core dan mock positif/negatif.
+- [x] Fase 1 — pembungkus msmq-sys untuk skenario yang dicakup lima uji integrasi Windows.
+- [x] Fase 2 — msmq-core dan mock positif/negatif.
 - [ ] Fase 3 — UI P0 dan pengujian integrasi MSMQ.
 - [ ] Fase 4 — fitur P1 dan regresi.
 - [ ] Fase 5 — fitur P2 dan regresi.
@@ -214,6 +214,10 @@ Rust stable 1.100.1 di Linux. cargo fmt --all --check lulus. cargo clippy --lock
 Run `49302749369` pada `d00a4f5` gagal saat `live_acl_denies_peek` dengan `0xc0000374 STATUS_HEAP_CORRUPTION`. Format, Clippy dan unit test Windows lulus sebelum kegagalan tersebut. Perbaikan membungkus setiap PROPVARIANT dengan ManuallyDrop sejak konstruksi agar PropVariantClear tidak melepaskan buffer yang masih dimiliki Rust atau alokasi MSMQ. Ditambahkan uji regresi Windows serta log pembuatan dan penghapusan fixture. Setelah perbaikan, 20 uji lokal, fmt, Clippy MSVC dan actionlint lulus. Pengujian ulang Windows masih menunggu runner.
 
 Pemeriksaan ulang REA 7.1.0 setelah registrasi diperbarui menghasilkan `healthy=true` untuk Codex dan skill. Sesi stdio menggunakan perintah dari konfigurasi Codex berhasil melakukan inisialisasi dan menemukan 285 alat termasuk `inspect_artifact`.
+
+Run `49303652781` pada `9afb5ea` lulus pada langkah lima uji MSMQ dengan layanan Windows aktif. Cakupan mencakup penolakan peek oleh DACL, pembacaan 100.001 ID dalam halaman 500 tanpa konsumsi, label Unicode dan body 1 MiB, purge dan queue yang sudah dihapus, rollback dan commit transaksi lokal, serta kegagalan nama host .invalid. Uji tersebut membuktikan perilaku API pada fixture privat. UI interaktif, remote nyata dan AD masih **BELUM TERVERIFIKASI**.
+
+Tiga tes input egui ditambahkan untuk shortcut read-only, seleksi terfilter dan Ctrl+X, serta pembatalan lewat Escape. Pemeriksaan tipe dan Clippy target Windows lulus. Hasil eksekusi memerlukan run berikutnya.
 
 <!-- refs -->
 
