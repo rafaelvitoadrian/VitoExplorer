@@ -31,10 +31,25 @@ pub enum Job {
     Acl(Queue),
     Export(Queue, Vec<Header>, Format),
     ExportQueues(Vec<Entry>),
+    ExportSchema(Vec<Entry>),
+    ReviewSchema(Vec<Entry>),
+    ApplySchema(Vec<SchemaChange>),
     Import(Queue, Format, Option<Vec<std::path::PathBuf>>),
     ReadViews(String),
     WriteViews(String, Library),
     NewWindow,
+    LoadProject,
+    SaveProject(Vec<String>),
+}
+pub struct SchemaRow {
+    pub queue: String,
+    pub detail: String,
+    pub selected: bool,
+    pub plan: Option<SchemaChange>,
+}
+pub enum SchemaChange {
+    Update(Box<Plan>),
+    Create(String, Settings),
 }
 pub struct SearchResults {
     pub hits: Vec<(usize, Header)>,
@@ -43,6 +58,8 @@ pub struct SearchResults {
     pub cancelled: bool,
 }
 pub enum Update {
+    Schema(Vec<SchemaRow>),
+    Project(Vec<String>),
     Search(SearchResults),
     SearchPreview(Box<Preview>),
     Tree(Vec<Entry>, String),
@@ -264,6 +281,38 @@ fn process(
     use msmq_core::{Error, archive, archive::Data};
 
     Ok(match job {
+        Job::LoadProject => {
+            let Some(file) = rfd::FileDialog::new()
+                .add_filter("VE project", &["veproject"])
+                .pick_file()
+            else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            let mut hosts: Vec<String> = serde_json::from_slice(&exchange::read(&file, 65536)?)
+                .map_err(|_| Error::Refused("Invalid project"))?;
+            if hosts.len() > 32
+                || hosts
+                    .iter()
+                    .any(|host| host.len() > 253 || mq::path(host, "validate", true).is_err())
+            {
+                return Err(Error::Refused("Invalid project host list"));
+            }
+            hosts.sort_by_cached_key(|host| host.to_ascii_lowercase());
+            hosts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            Update::Project(hosts)
+        }
+        Job::SaveProject(hosts) => {
+            let Some(file) = rfd::FileDialog::new()
+                .add_filter("VE project", &["veproject"])
+                .save_file()
+            else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            let bytes = serde_json::to_vec_pretty(&hosts)
+                .map_err(|_| Error::Refused("Could not encode project"))?;
+            exchange::write(&file, &bytes)?;
+            Update::Notice(format!("Saved {}", file.display()))
+        }
         Job::Acl(q) => Update::Acl(b.permissions(&q)?),
         Job::NewWindow => {
             std::env::current_exe()
@@ -295,6 +344,121 @@ fn process(
                 .and_then(|_| std::fs::rename(temp, path))
                 .map_err(|_| Error::Refused("Could not save views"))?;
             Update::Views(db)
+        }
+        Job::ExportSchema(entries) => {
+            let Some(path) = dialog(Format::Archive).save_file() else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            let mut definitions = Vec::new();
+            for entry in entries
+                .into_iter()
+                .filter(|e| e.queue.host == "." && matches!(e.group, "Private" | "Public"))
+            {
+                definitions.push(archive::QueueDefinition {
+                    private: entry.group == "Private",
+                    name: short(&entry.queue).to_owned(),
+                    settings: b.settings(&entry.queue)?,
+                });
+            }
+            archive::validate_schema(&definitions)?;
+            let count = definitions.len();
+            archive::save(&path, &Data::Schema(definitions))?;
+            Update::Notice(format!("Exported {count} queue definitions"))
+        }
+        Job::ReviewSchema(entries) => {
+            if read_only {
+                return Err(Error::Refused("Read-only connection"));
+            }
+            let Some(path) = dialog(Format::Archive).pick_file() else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            let Data::Schema(definitions) = archive::load(&path)? else {
+                return Err(Error::Refused("Select a VE multi-queue schema"));
+            };
+            let mut rows = Vec::new();
+            for definition in definitions {
+                let found = entries.iter().find(|entry| {
+                    entry.queue.host == "."
+                        && entry.group
+                            == if definition.private {
+                                "Private"
+                            } else {
+                                "Public"
+                            }
+                        && short(&entry.queue).eq_ignore_ascii_case(&definition.name)
+                });
+                let result = match found {
+                    None => {
+                        let path = mq::path(".", &definition.name, definition.private)?;
+                        match mq::format_name(&path) {
+                            Ok(_) => Err(
+                                "Queue exists outside this inventory. Refresh and review again."
+                                    .into(),
+                            ),
+                            Err(mq::Error::Native(_, status)) if status as u32 == 0xc00e0003 => {
+                                Ok(SchemaChange::Create(path, definition.settings))
+                            }
+                            Err(error) => Err(error.to_string()),
+                        }
+                    }
+                    Some(entry) => match b.settings(&entry.queue) {
+                        Ok(settings) if settings == definition.settings => Err("Unchanged".into()),
+                        Ok(_) => msmq_core::prepare(
+                            &b,
+                            Request {
+                                queue: entry.queue.clone(),
+                                selection: vec![],
+                                action: Action::Configure(definition.settings),
+                            },
+                        )
+                        .map(|plan| SchemaChange::Update(Box::new(plan)))
+                        .map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    },
+                };
+                let (plan, detail) = match result {
+                    Ok(plan) => {
+                        let description = match &plan {
+                            SchemaChange::Update(plan) => plan.description(),
+                            SchemaChange::Create(path, settings) => {
+                                format!("Create {path} with 0 messages and settings {settings:?}")
+                            }
+                        };
+                        (Some(plan), description)
+                    }
+                    Err(reason) => (None, reason),
+                };
+                rows.push(SchemaRow {
+                    queue: definition.name,
+                    detail,
+                    plan,
+                    selected: false,
+                });
+            }
+            Update::Schema(rows)
+        }
+        Job::ApplySchema(plans) => {
+            if read_only {
+                return Err(Error::Refused("Read-only connection"));
+            }
+            let total = plans.len();
+            for (done, plan) in plans.into_iter().enumerate() {
+                let result = match plan {
+                    SchemaChange::Update(plan) => msmq_core::execute(&b, *plan, read_only),
+                    SchemaChange::Create(path, settings) => (|| {
+                        let format = mq::create(&path, settings.transactional)?;
+                        mq::configure(&format, &settings).map_err(|e| Error::Partial {
+                            done: 0,
+                            reason: format!("Created {path}, configuration failed: {e}"),
+                        })
+                    })(),
+                };
+                result.map_err(|e| Error::Partial {
+                    done,
+                    reason: e.to_string(),
+                })?;
+            }
+            Update::Changed(format!("Updated {total} queue definitions"))
         }
         Job::ExportQueues(entries) => {
             let Some(path) = dialog(Format::Csv).save_file() else {
@@ -410,6 +574,9 @@ fn process(
                         match archive::load(&path)? {
                             Data::Messages(items) => Action::Restore(items),
                             Data::Queue { settings, .. } => Action::Configure(settings),
+                            Data::Schema(_) => {
+                                return Err(Error::Refused("Use Queue → Apply Schema Set"));
+                            }
                         }
                     }
                 }

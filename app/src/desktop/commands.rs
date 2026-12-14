@@ -210,6 +210,14 @@ impl Session {
                 self.dispatch(Job::Import(q, Format::Archive, None))
             }
         }
+        if self.host == "." {
+            if item(ui, "Export Schema Set…", "", !self.entries.is_empty()) {
+                self.dispatch(Job::ExportSchema(self.filtered_queues()));
+            }
+            if item(ui, "Apply Schema Set…", "", !self.read_only) {
+                self.dispatch(Job::ReviewSchema(self.entries.clone()));
+            }
+        }
         if item(ui, "Export to CSV…", "", !self.entries.is_empty()) {
             self.dispatch(Job::ExportQueues(self.filtered_queues()))
         }
@@ -238,6 +246,14 @@ impl Session {
     }
     pub fn message_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(210.);
+        if item(
+            ui,
+            "Load Balance…",
+            "",
+            self.host == "." && self.can_write() && !self.selected.is_empty(),
+        ) {
+            self.dialog = Some(Dialog::Balance(vec![]));
+        }
         if let Some(q) = &self.queue
             && q.host == "."
             && !q.format.contains(';')

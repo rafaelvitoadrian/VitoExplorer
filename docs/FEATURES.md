@@ -234,6 +234,16 @@ Hasil berikut membatasi klaim pada perilaku yang diuji. Rujukan F01–F21 mengac
 
 Tujuh skenario mouse tambahan dijalankan di luar suite CI, memakai input egui pada ukuran 1143 × 806 dengan pengganti worker yang mencatat permintaan. Tujuh lulus pada pengulangan terakhir. Skenarionya mencakup klik baris untuk peek, klik header untuk urut, Ctrl+klik untuk tab baru, kembali ke tab awal, drag dua baris untuk review move/copy, penolakan drag read-only dan pengosongan clipboard ketika read-only diaktifkan. Pemeriksaan awal toggle memakai koordinat yang meleset. Pengulangan memakai posisi aktual label di bilah status. Tidak ada pesan Windows yang diubah selama simulasi ini.
 
+## Pengembangan 0.3.0
+
+- **Search Queue** memakai peek lintas halaman dan menerapkan filter aktif. Scan dapat dibatalkan. Semua kecocokan dihitung dengan maksimum 10.000 baris yang bisa dibuka. Pengurutan di tabel utama tetap per halaman.
+- **Subqueue** dapat dibuka berdasarkan nama. Native move dari queue utama memeriksa ID pesan dan memakai satu transaksi untuk batch transactional.
+- **Remote** dimulai read-only. Dalam mode tulis, nyatakan tipe queue agar MSMQ memverifikasinya melalui API manajemen. Hapus pesan dan purge remote memerlukan queue nontransactional. Move lintas host nontransactional mempertahankan sumber bila salinan belum terverifikasi. Create, penghapusan queue, konfigurasi properti dan receive transaksional jarak jauh memerlukan queue lokal.
+- **Schema Set** mengekspor definisi queue lokal. Impor menampilkan perubahan, queue baru, definisi sama, dan kesalahan. Hanya baris terpilih dijalankan. Perubahan lintas queue berjalan berurutan dan bisa selesai sebagian.
+- **Folder, proyek, dan beban** meliputi folder dengan filter path, impor/ekspor daftar komputer, serta pembagian pesan terpilih secara bergilir ke queue lokal. Untuk queue transactional, seluruh pembagian memakai satu transaksi.
+- **WCF** mendukung pratinjau read-only untuk subset MS-NBFX mandiri. Framing WCF, dictionary dan array belum didukung. Lihat [MS-NBFX](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-nbfx/).
+- **Cakupan tersisa** mencakup AD dan remote antarmesin nyata, impor langsung arsip .mq Cogin, drag keluar antarjendela, penemuan otomatis subqueue, perpindahan dari subqueue ke induk, dan verifikasi seluruh alur di desktop. Proyek VE menggunakan format sendiri.
+
 ## Checklist fase
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.

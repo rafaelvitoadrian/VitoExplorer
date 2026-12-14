@@ -10,6 +10,51 @@ impl Session {
         let mut follow = None;
         let mut caption = "Continue";
         match dialog {
+            Dialog::Schema(rows) => {
+                ui.heading("Review Queue Definitions");
+                for row in rows.iter_mut() {
+                    ui.add_enabled(
+                        row.plan.is_some() && !self.read_only,
+                        egui::Checkbox::new(&mut row.selected, &row.queue),
+                    );
+                    ui.label(&row.detail);
+                }
+                proceed =
+                    !self.read_only && rows.iter().any(|row| row.selected && row.plan.is_some());
+                caption = "Apply Selected Changes";
+            }
+            Dialog::Balance(destinations) => {
+                ui.heading("Load Balance Messages");
+                ui.label(format!(
+                    "Distribute {} selected messages in the listed destination order.",
+                    self.selected.len()
+                ));
+                for entry in &self.entries {
+                    let q = &entry.queue;
+                    if q.host != "." || q.writable().is_err() || self.queue.as_ref() == Some(q) {
+                        continue;
+                    }
+                    let mut checked = destinations.contains(q);
+                    if ui.checkbox(&mut checked, &q.name).changed() {
+                        if checked {
+                            destinations.push(q.clone());
+                        } else {
+                            destinations.retain(|dest| dest != q);
+                        }
+                    }
+                }
+                proceed = destinations.len() >= 2;
+                caption = "Review";
+            }
+            Dialog::Folder(name, pattern) => {
+                ui.heading("Custom Queue Folder");
+                ui.label("Folder name");
+                ui.text_edit_singleline(name);
+                ui.label("Match queue path (% wildcard)");
+                ui.text_edit_singleline(pattern);
+                proceed = !name.trim().is_empty() && !pattern.trim().is_empty();
+                caption = "Save Folder";
+            }
             Dialog::RemoteQueue(q, mode) => {
                 ui.heading("Remote Queue Transaction Mode");
                 ui.label(&q.name);
@@ -332,14 +377,26 @@ impl Session {
                 if replay {
                     ui.label("The original stays in the journal or dead-letter queue. Select a local destination.");
                 }
-                for e in &self.entries {
-                    if e.queue.writable().is_ok() && self.queue.as_ref() != Some(&e.queue) {
-                        ui.selectable_value(
-                            &mut self.destination,
-                            Some(e.queue.clone()),
-                            &e.queue.name,
-                        );
-                    }
+                let available = self
+                    .entries
+                    .iter()
+                    .map(|e| &e.queue)
+                    .chain(self.other_destinations.iter())
+                    .filter(|q| q.writable().is_ok() && self.queue.as_ref() != Some(*q))
+                    .collect::<Vec<_>>();
+                if self
+                    .destination
+                    .as_ref()
+                    .is_some_and(|dst| !available.contains(&dst))
+                {
+                    self.destination = None;
+                }
+                for q in available {
+                    ui.selectable_value(
+                        &mut self.destination,
+                        Some(q.clone()),
+                        format!("{} · {}", q.host, q.name),
+                    );
                 }
                 proceed =
                     self.destination.is_some() && !self.read_only && (self.can_write() || replay);
@@ -518,6 +575,11 @@ impl Session {
                     self.dispatch(Job::Search(q, self.grid.clone(), query));
                 }
             }
+            Dialog::Folder(name, pattern) => {
+                let mut db = self.db.clone();
+                db.folders.insert(name.trim().into(), pattern.trim().into());
+                self.dispatch(Job::WriteViews(self.host.clone(), db));
+            }
             Dialog::RemoteQueue(q, mode) => {
                 if let Some(mode) = mode {
                     self.remote_modes.insert(q.format, mode);
@@ -535,6 +597,15 @@ impl Session {
                     queue.read_only = true;
                     self.open(Some(queue), None, true);
                 }
+            }
+            Dialog::Balance(destinations) => self.review(Action::Balance(destinations)),
+            Dialog::Schema(rows) => {
+                let plans = rows
+                    .into_iter()
+                    .filter(|row| row.selected)
+                    .filter_map(|row| row.plan)
+                    .collect();
+                self.dispatch(Job::ApplySchema(plans));
             }
             Dialog::About | Dialog::Views | Dialog::SearchResults => {}
             Dialog::Columns(v) => {

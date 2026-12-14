@@ -154,6 +154,10 @@ impl Preview {
         );
         let mut views = formats(body, props);
         views.push(("Extension", extension[6].1.clone()));
+        views.push((
+            "WCF",
+            crate::nbfx::preview(body).unwrap_or_else(|err| err.into()),
+        ));
         Self {
             msg,
             binary,

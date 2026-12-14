@@ -10,6 +10,30 @@ pub const MAX_PAYLOAD: usize = 12 * 1024 * 1024;
 pub enum Data {
     Queue { path: String, settings: Settings },
     Messages(Vec<Message>),
+    Schema(Vec<QueueDefinition>),
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct QueueDefinition {
+    pub private: bool,
+    pub name: String,
+    pub settings: Settings,
+}
+pub fn validate_schema(rows: &[QueueDefinition]) -> Result<()> {
+    let mut seen = HashSet::new();
+    if rows.is_empty() || rows.len() > 128 {
+        return Err(invalid());
+    }
+    for row in rows {
+        mq::path(".", &row.name, row.private)?;
+        if row.name.len() > 255
+            || row.settings.label.encode_utf16().count() > 124
+            || row.settings.label.contains('\0')
+            || !seen.insert((row.private, row.name.to_ascii_lowercase()))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 fn invalid() -> Error {
     Error::Refused("Arsip VE rusak, melebihi batas, atau versi salah")
@@ -33,6 +57,9 @@ fn decode(bytes: &[u8]) -> Result<Data> {
         return Err(invalid());
     }
     let data: Data = serde_json::from_slice(&bytes[36..]).map_err(|_| invalid())?;
+    if let Data::Schema(rows) = &data {
+        validate_schema(rows)?;
+    }
     if let Data::Messages(messages) = &data {
         if messages.is_empty() || messages.len() > 1000 {
             return Err(invalid());

@@ -267,3 +267,21 @@ fn live_subqueue_move_keeps_message_id_and_rejects_stale_identity() {
         assert_eq!(peek(&destination, &row).unwrap().body, msg.body);
     }
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn live_direct_format_verifies_transaction_mode_on_local_manager() {
+    let _com = Apartment::enter().unwrap();
+    let machine = std::env::var("COMPUTERNAME").unwrap();
+    for transactional in [false, true] {
+        let queue = Fixture::new("direct_mode", transactional);
+        queue.check();
+        let name = queue.path.strip_prefix('.').unwrap();
+        let direct = format!("DIRECT=OS:{machine}{name}");
+        let _active = Cursor::open(&direct).unwrap();
+        assert_eq!(
+            management_transactional(".", &direct).unwrap(),
+            transactional
+        );
+    }
+}

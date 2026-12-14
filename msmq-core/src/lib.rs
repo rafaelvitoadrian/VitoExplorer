@@ -5,6 +5,7 @@ pub mod column;
 pub mod compression;
 pub mod exchange;
 pub mod grid;
+mod nbfx;
 pub mod preview;
 use msmq_sys as mq;
 pub use msmq_sys::{Header, Key, Message, Settings};
@@ -87,6 +88,7 @@ pub enum Action {
     Delete,
     Copy(Queue),
     Move(Queue),
+    Balance(Vec<Queue>),
     Replace(Message),
     Send(Message),
 }
@@ -102,6 +104,7 @@ pub struct Plan {
     source: Settings,
     target: Option<Settings>,
     count: u32,
+    balance_targets: Vec<Settings>,
 }
 impl Plan {
     pub fn is_bulk(&self) -> bool {
@@ -136,6 +139,14 @@ impl Plan {
             }
             Action::Delete => format!("Hapus {n} pesan"),
             Action::Copy(q) => format!("Salin {n} pesan ke {}", q.name),
+            Action::Balance(destinations) => format!(
+                "Distribute {n} messages in order across:\n{}",
+                destinations
+                    .iter()
+                    .map(|q| q.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
             Action::Move(q) => format!("Pindahkan {n} pesan ke {}", q.name),
             Action::Replace(_) => "Ganti 1 pesan dan hapus asli".into(),
             Action::Send(_) => "Kirim 1 pesan".into(),
@@ -147,6 +158,7 @@ impl Plan {
         if matches!(
             r.action,
             Action::Move(_)
+                | Action::Balance(_)
                 | Action::Copy(_)
                 | Action::Replace(_)
                 | Action::Send(_)
@@ -156,7 +168,7 @@ impl Plan {
         ) {
             description.push_str("\nMSMQ membuat Message ID dan lookup ID baru. Waktu kirim, tiba, pengirim dan urutan dapat berubah. Hanya body, extension, label, correlation ID, prioritas, delivery, body type dan AppSpecific disalin.");
         }
-        if matches!(r.action, Action::Move(_)) && !self.source.transactional {
+        if matches!(r.action, Action::Move(_) | Action::Balance(_)) && !self.source.transactional {
             description.push_str(
                 "\nNontransactional: salinan diverifikasi sebelum hapus. Duplikat mungkin terjadi.",
             )
@@ -217,6 +229,7 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
         }
     }
     let source = b.settings(q)?;
+    let mut balance_targets = Vec::new();
     let target = match &request.action {
         Action::Bulk {
             repetitions,
@@ -258,6 +271,26 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
         }
         Action::Permissions { before, .. } if b.permissions(q)? != *before => {
             return Err(Error::Refused("DACL berubah"));
+        }
+        Action::Balance(destinations) => {
+            if q.host != "." || destinations.len() < 2 || destinations.len() > 32 {
+                return Err(Error::Refused("Choose 2–32 local destination queues"));
+            }
+            let mut formats = HashSet::from([q.format.to_ascii_lowercase()]);
+            for dest in destinations {
+                dest.writable()?;
+                if dest.host != "." || !formats.insert(dest.format.to_ascii_lowercase()) {
+                    return Err(Error::Refused("Choose distinct local queues"));
+                }
+                let settings = b.settings(dest)?;
+                if settings.transactional != source.transactional {
+                    return Err(Error::Refused(
+                        "Balance requires matching queue transaction types",
+                    ));
+                }
+                balance_targets.push(settings);
+            }
+            None
         }
         Action::Move(dest) | Action::Copy(dest) => {
             dest.writable()?;
@@ -301,6 +334,7 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
             | Action::Replace(_)
             | Action::Replay(_)
             | Action::Subqueue(_)
+            | Action::Balance(_)
     ) {
         let mut unique = HashSet::new();
         if request.selection.is_empty()
@@ -318,6 +352,7 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
         source,
         target,
         count,
+        balance_targets,
     })
 }
 // Consume a reviewed plan exactly once. Revalidate permissions and the observed
@@ -335,12 +370,13 @@ pub fn execute_with_progress<B: Backend>(
         return Err(Error::Refused("Koneksi menjadi read-only"));
     }
     let current = prepare(b, plan.request)?;
-    if (plan.count, plan.source, plan.target)
-        != (
-            current.count,
-            current.source.clone(),
-            current.target.clone(),
-        )
+    if plan.balance_targets != current.balance_targets
+        || (plan.count, plan.source, plan.target)
+            != (
+                current.count,
+                current.source.clone(),
+                current.target.clone(),
+            )
     {
         return Err(Error::Refused("Queue berubah, minta konfirmasi baru"));
     }
@@ -401,7 +437,14 @@ pub fn execute_with_progress<B: Backend>(
                         let m = b.read(q, h)?;
                         b.send(dest, &m, tx.as_ref())?;
                     }
-                    Action::Move(dest) => {
+                    Action::Move(_) | Action::Balance(_) => {
+                        let dest = match &r.action {
+                            Action::Move(dest) => dest,
+                            Action::Balance(destinations) => {
+                                &destinations[done % destinations.len()]
+                            }
+                            _ => unreachable!(),
+                        };
                         let m = b.read(q, h)?;
                         if let Some(t) = &tx {
                             b.remove(q, h.key, Some(t))?;

@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 struct Library {
     named: BTreeMap<String, View>,
     chosen: BTreeMap<String, String>,
+    #[serde(default)]
+    folders: BTreeMap<String, String>,
 }
 impl Library {
     fn validate(&self) -> msmq_core::Result<()> {
@@ -24,6 +26,18 @@ impl Library {
         {
             return Err(msmq_core::Error::Refused(
                 "Use a view name of 1–80 bytes (128 views maximum)",
+            ));
+        }
+        if self.folders.len() > 128
+            || self.folders.iter().any(|(name, pattern)| {
+                name.trim().is_empty()
+                    || name.len() > 80
+                    || pattern.trim().is_empty()
+                    || pattern.len() > 256
+            })
+        {
+            return Err(msmq_core::Error::Refused(
+                "Invalid custom folder name or filter",
             ));
         }
         for view in self.named.values() {
@@ -105,6 +119,9 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    Schema(Vec<SchemaRow>),
+    Balance(Vec<Queue>),
+    Folder(String, String),
     RemoteQueue(Queue, Option<bool>),
     Subqueue(String, bool),
     Search(String),
@@ -158,6 +175,8 @@ struct SelectionOrder {
     rows: Vec<usize>,
 }
 struct Session {
+    other_destinations: Vec<Queue>,
+    project: Option<Vec<String>>,
     remote_modes: BTreeMap<String, bool>,
     search: Option<SearchResults>,
     search_preview: Option<Box<Preview>>,
@@ -212,6 +231,8 @@ impl Session {
     fn new(ctx: &egui::Context, host: String, connect: bool) -> Self {
         let mut s = Self {
             order: Default::default(),
+            other_destinations: Vec::new(),
+            project: None,
             remote_modes: BTreeMap::new(),
             search: None,
             search_preview: None,
@@ -309,6 +330,8 @@ impl Session {
             }
             self.searching = false;
             match reply {
+                Ok(Update::Schema(rows)) => self.dialog = Some(Dialog::Schema(rows)),
+                Ok(Update::Project(hosts)) => self.project = Some(hosts),
                 Ok(Update::Search(results)) => {
                     self.search = Some(results);
                     self.search_preview = None;

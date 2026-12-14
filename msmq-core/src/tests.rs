@@ -299,3 +299,39 @@ fn replay_is_copy_only_and_requires_local_write_mode() {
     r.action = Action::Replay(journal);
     assert!(prepare(&b, r).is_err());
 }
+
+#[test]
+fn balance_shares_one_transaction_and_rejects_duplicate_targets() {
+    let (b, mut request) = setup();
+    let Action::Move(first) = request.action else {
+        panic!("fixture must move");
+    };
+    let mut second = first.clone();
+    second.format = "test_second".into();
+    request.action = Action::Balance(vec![first.clone(), first.clone()]);
+    assert!(prepare(&b, request.clone()).is_err());
+    request.action = Action::Balance(vec![first, second]);
+    execute(&b, prepare(&b, request).unwrap(), false).unwrap();
+    assert_eq!((b.source.get(), b.target.get()), (0, 2));
+    assert_eq!(
+        *b.calls.borrow(),
+        ["begin", "remove", "send", "remove", "send", "commit"]
+    );
+}
+
+#[test]
+fn remote_transactional_queue_rejects_mutations_requiring_local_receive() {
+    let (b, mut request) = setup();
+    request.queue.host = "server".into();
+    request.queue.name = r"server\PRIVATE$\test_remote".into();
+    request.queue.format = format!("DIRECT=OS:{}", request.queue.name);
+    request.queue.remote_transactional = Some(true);
+    for action in [Action::Delete, Action::Purge, Action::DeleteQueue] {
+        request.action = action;
+        assert!(prepare(&b, request.clone()).is_err());
+    }
+    request.action = Action::Send(Message::default());
+    assert!(prepare(&b, request.clone()).is_ok());
+    request.queue.remote_transactional = None;
+    assert!(prepare(&b, request).is_err());
+}

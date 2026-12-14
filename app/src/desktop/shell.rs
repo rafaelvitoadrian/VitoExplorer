@@ -3,6 +3,11 @@ use egui::Key;
 
 impl App {
     fn menu(&mut self, ui: &mut Ui) {
+        let hosts = self
+            .sessions
+            .iter()
+            .map(|s| s.host.clone())
+            .collect::<Vec<_>>();
         let s = &mut self.sessions[self.active];
         let ready = !s.busy && s.dialog.is_none();
         let press = |k| ui.input(|i| i.key_pressed(k) && i.modifiers.ctrl);
@@ -34,6 +39,12 @@ impl App {
                 ui.menu_button("File", |ui| {
                     if item(ui, "Add Computer…", "", true) {
                         self.connect = true
+                    }
+                    if item(ui, "Open Project…", "", true) {
+                        s.dispatch(Job::LoadProject);
+                    }
+                    if item(ui, "Save Project…", "", true) {
+                        s.dispatch(Job::SaveProject(hosts));
                     }
                     if item(ui, "New Window", "Ctrl+N", true) {
                         s.dispatch(Job::NewWindow)
@@ -140,6 +151,7 @@ impl App {
         let mut change = None;
         let mut remove = None;
         let active = self.active;
+        let switch_allowed = !self.sessions[active].busy && self.sessions[active].dialog.is_none();
         let s = &mut self.sessions[active];
         band().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -193,7 +205,7 @@ impl App {
                                     ui.selectable_label(selected, RichText::new(label).strong())
                                 })
                                 .inner;
-                            if r.clicked() {
+                            if r.clicked() && switch_allowed {
                                 change = Some(index)
                             }
                             r.context_menu(|ui| {
@@ -207,7 +219,10 @@ impl App {
                                     ui,
                                     "Remove Computer",
                                     "",
-                                    s.host != "." && !s.busy && s.dialog.is_none(),
+                                    switch_allowed
+                                        && s.host != "."
+                                        && !s.busy
+                                        && s.dialog.is_none(),
                                 ) {
                                     remove = Some(index)
                                 }
@@ -243,6 +258,20 @@ impl App {
         for s in &mut self.sessions {
             s.poll()
         }
+        if let Some(hosts) = self.sessions[self.active].project.take() {
+            for host in hosts {
+                if self.sessions.len() >= 32 {
+                    break;
+                }
+                if !self
+                    .sessions
+                    .iter()
+                    .any(|s| s.host.eq_ignore_ascii_case(&host))
+                {
+                    self.sessions.push(Session::new(ctx, host, true));
+                }
+            }
+        }
         egui::TopBottomPanel::top("menu")
             .frame(egui::Frame::NONE.fill(BASE).inner_margin(2))
             .show(ctx, |ui| self.menu(ui));
@@ -257,7 +286,17 @@ impl App {
                 .resizable(true)
                 .show(ctx, |ui| self.servers(ui));
         }
+        let destinations = self
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| *i != self.active && !s.read_only && !s.busy && s.dialog.is_none())
+            .flat_map(|(_, s)| s.entries.iter())
+            .filter(|entry| entry.queue.writable().is_ok())
+            .map(|entry| entry.queue.clone())
+            .collect();
         let s = &mut self.sessions[self.active];
+        s.other_destinations = destinations;
         let title = s
             .queue
             .as_ref()
@@ -350,6 +389,31 @@ impl Session {
         });
     }
     fn tree(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new("Custom Folders").show(ui, |ui| {
+            let folders = self.db.folders.clone();
+            for (name, pattern) in folders {
+                let key = format!("Folder:{name}");
+                let r = ui
+                    .selectable_label(self.group.as_ref() == Some(&key), &name)
+                    .on_hover_text(&pattern);
+                if r.clicked() {
+                    self.open(None, Some(key), ui.input(|i| i.modifiers.ctrl));
+                }
+                r.context_menu(|ui| {
+                    if item(ui, "Edit Folder…", "", true) {
+                        self.dialog = Some(Dialog::Folder(name.clone(), pattern.clone()));
+                    }
+                    if item(ui, "Remove Folder", "", true) {
+                        let mut db = self.db.clone();
+                        db.folders.remove(&name);
+                        self.dispatch(Job::WriteViews(self.host.clone(), db));
+                    }
+                });
+            }
+            if ui.button("New Folder…").clicked() {
+                self.dialog = Some(Dialog::Folder(String::new(), String::new()));
+            }
+        });
         for (group, title) in [
             ("Outgoing", "Outgoing Queues"),
             ("Public", "Public Queues"),
@@ -468,8 +532,16 @@ impl Session {
             .entries
             .iter()
             .filter(|e| {
-                self.group.as_deref().is_none_or(|g| e.group == g)
-                    && grid::matches(&e.queue.name, &self.queue_filter, None)
+                self.group.as_deref().is_none_or(|group| {
+                    if let Some(folder) = group.strip_prefix("Folder:") {
+                        self.db
+                            .folders
+                            .get(folder)
+                            .is_some_and(|pattern| grid::matches(&e.queue.name, pattern, None))
+                    } else {
+                        e.group == group
+                    }
+                }) && grid::matches(&e.queue.name, &self.queue_filter, None)
             })
             .cloned()
             .collect();

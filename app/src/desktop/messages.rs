@@ -337,6 +337,7 @@ impl Session {
                 }
                 ui.separator();
                 if !self.extension {
+                    ui.selectable_value(current, 10, "WCF");
                     ui.checkbox(&mut self.auto_view, "Auto");
                 }
                 if self.preview.is_some() && ui.button("View/Edit…").clicked() {
