@@ -2,6 +2,8 @@
 
 **VitoExplorer VE untuk Microsoft Message Queuing di Windows x64.** Tabel memuat persyaratan dan usulan. Rincian pengujian versi awal tersedia di [hasil verifikasi Windows](#hasil-verifikasi-windows). Catatan fase di bawah merekam kondisi pada saat masing-masing fase dikerjakan.
 
+Buka [hasil dan batas verifikasi v0.2.0](#rilis-v020) untuk versi terbaru.
+
 ## Cara membaca hasil riset
 
 - **U** merujuk pada spesifikasi pemilik proyek dalam permintaan Fase 0. P0 adalah alur utama dan keselamatan data, P1 adalah alur lanjutan, P2 adalah pengujian beban dan inspeksi format khusus. Prioritas untuk rincian tambahan yang ditemukan saat riset merupakan usulan, bukan penambahan otomatis ke ruang lingkup minimum.
@@ -190,11 +192,23 @@ f5e4c9bfb8551f32215d35028202651ce3fa125db2352d0459ce2acab911a7ab
 
 Pembungkus installer Inno Setup berupa PE32. Program yang dikemas berasal dari `target/x86_64-pc-windows-msvc/release/vito-explorer.exe`. Aktifkan MSMQ sebelum memasang. Installer belum ditandatangani dengan sertifikat penerbit.
 
-## Pengembangan 0.2.0
+## Rilis v0.2.0
+
+[Unduh installer Windows x64](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v0.2.0/VitoExplorer-VE-Setup-x64.exe) · [GitHub Release](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v0.2.0)
+
+Pada 14 Desember 2026, [main](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49318483565) dan [tag v0.2.0](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49318550177) menjalankan commit `b5aabd1`. Kedua run lulus. Setiap run menghasilkan **43 tes lulus, 0 gagal** pada Windows, terdiri dari 25 core, 3 sys, 9 antarmuka dan 6 integrasi dengan MSMQ aktif. Enam tes integrasi dijalankan terpisah dengan `--ignored`. Pada run tag, suite integrasi berlangsung 31,93 detik. Setelah queue diisi, cursor membaca halaman pertama dalam 2,45 ms dan 100.001 pesan dalam 444,11 ms. Waktu tersebut tidak mencakup rendering antarmuka.
+
+Fmt, Clippy, build release MSVC x64, Inno Setup, pemasangan dan peluncuran frame pertama lulus. File EXE satu-satunya yang diunggah berukuran 5.666.760 byte. Unduhan publik cocok dengan hash dari runner tag dan catatan rilis. Pembungkus Inno Setup menggunakan PE32 dan memasang aplikasi Windows x64. File belum ditandatangani dengan sertifikat penerbit.
+
+```text
+4efbde85e11348184764d4dc55b56cd0660b28f1ed956dfa68f3328b7c70395a
+```
+
+### Catatan implementasi
 
 Tahap data — 21 tes msmq-core dan Clippy lulus di Linux. Mencakup filter kolom dengan % dan angka, AND/OR, urut tanpa perubahan indeks sumber, validasi view dan CSV biner. Skema CSV VE menggunakan BodyHex dan ExtensionHex. Kompatibilitas dengan CSV Cogin **BELUM TERVERIFIKASI**.
 
-Tahap antarmuka — 23 tes portabel, pemeriksaan format, Clippy MSVC dan actionlint lulus. Enam tes egui dengan worker simulasi lulus. Render uji memakai data sintetis tanpa akses queue. Perintah Windows, statistik journal dan installer baru menunggu GitHub Actions.
+Tahap antarmuka — 23 tes portabel, pemeriksaan format, Clippy MSVC dan actionlint lulus. Enam tes egui dengan worker simulasi lulus. Render uji memakai data sintetis tanpa akses queue. [Run antarmuka awal](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49316611511) pada 0983940 lulus dengan 36 tes Windows, termasuk statistik journal, instalasi dan uji peluncuran.
 
 ### Cakupan MSMQ 0.2.0
 
@@ -204,18 +218,32 @@ Tahap antarmuka — 23 tes portabel, pemeriksaan format, Clippy MSVC dan actionl
 - Text, Hex, XML, JSON, UTF-16, Properties dan Extension. Deteksi NRBF hanya membaca header. GZip dan Deflate dibatasi 4 MiB setelah dekompresi, editor hanya UTF-8 sampai 64 KiB. Simpan/muat arsip VE, body mentah dan CSV VE. Operasi salin, pindah, impor dan arsip mempertahankan byte asli. Pengaturan kompresi berlaku untuk pratinjau, kolom kustom, pesan teks baru dan edit.
 - Kirim ulang dari journal atau dead-letter lokal hanya ke tujuan lokal terpilih sesudah konfirmasi. Sumber dipertahankan. Bulk Paste memakai seleksi atau clipboard internal pada komputer yang sama. Maksimum 100.000 kiriman per batch, satu transaksi per pengiriman bila queue transactional.
 - Batas kesetaraan — belum ada dukungan format privat .mq, WCF biner, pemuatan assembly .NET, subqueue move, penyeimbang beban, proyek dan folder kustom, seluruh preferensi, mutasi remote atau drag antarjendela. Sistem dan remote hanya baca. Penyortiran, filter dan grup berlaku pada halaman yang dimuat. Semua alur interaktif dan pengujian AD produksi **BELUM TERVERIFIKASI**. Lihat [batas MSMQ][limits], [pesan][messages], [tampilan][views], [format file][export], [kompresi][compress] dan [bulk][bulk].
-- Pemeriksaan awal tahap akhir — 25 tes core, 2 tes sys portabel, 9 tes egui simulasi, fmt dan Clippy target MSVC lulus. Uji ulang Windows dan penerbitan tag dicatat setelah selesai.
+- Pemeriksaan awal tahap akhir — 25 tes core, 2 tes sys portabel, 9 tes egui simulasi, fmt dan Clippy target MSVC lulus. Hasil pengujian ulang Windows tercantum di bagian rilis v0.2.0.
+
+### Bukti per fitur minimum
+
+Hasil berikut membatasi klaim pada perilaku yang diuji. Rujukan F01–F21 mengacu ke tabel fitur di atas.
+
+- **F01–F04 · Koneksi dan statistik.** Tes Windows membuat dan menemukan queue privat, membaca jumlah, memeriksa properti journal dan membedakan host `.invalid` dari daftar kosong. Belum ada host AD, host remote aktif, maupun antrean outgoing berisi data untuk uji antarkomputer.
+- **F05–F07 · Baca dan inspeksi.** Tes Windows melacak 100.001 ID unik, ukuran halaman 500 dan jumlah setelah peek. Tes lain memeriksa header Unicode, isi 1 MiB dan extension. Tes core mencakup dua urutan byte UTF-16, JSON, Hex, XML dengan DTD yang ditolak dan batas dekompresi. Memori puncak serta kinerja rendering dengan pengguna aktif belum diukur.
+- **F08–F10 · Administrasi.** Tes Windows menjalankan create, set/get, send, purge, delete dan kegagalan membuka kembali queue privat yang dihapus. Dialog pembuatan dan edit diuji untuk pembatalan. Siklus lengkap melalui mouse untuk setiap jenis queue masih memerlukan validasi.
+- **F11–F13 · Mutasi dan perlindungan.** Rollback dan commit native diuji pada sepasang queue transactional lokal. Mock memeriksa batch, pembatalan, akses ditolak, salinan tak terverifikasi, perubahan jumlah dan status commit ambigu. Simulasi mouse memeriksa permintaan konfirmasi copy/move dan penolakan drag read-only sebelum worker. Pemindahan lintas komputer dinonaktifkan.
+- **F14–F16 · Editor dan file.** Mock memeriksa syarat mengganti pesan dan mempertahankan sumber saat replay. Tes core membaca kembali pesan biner, definisi dan CSV serta menolak kerusakan. Pemilih berkas Windows, distribusi schema multi-queue dan kompatibilitas .mq belum dibuktikan. Definisi VE diterapkan ke satu queue aktif yang tipe transaksinya sama.
+- **F17–F19 · Tampilan dan izin.** Tes core mencakup filter, urut, XPath namespace, JSONPath, regex dan validasi view. Kolom kustom menghasilkan teks dari body UTF-8. DACL diuji di Windows dengan menolak hak peek dan mengembalikan izin awal. Editor DACL menggunakan SDDL dan belum menyediakan pemilih principal grafis.
+- **F20–F21 · Beban dan NRBF.** Mock memeriksa batas kiriman, pembatalan, kegagalan parsial dan clipboard. Pengisian 100.001 pesan dalam uji paging tidak mengukur laju Bulk Paste. Tes NRBF memeriksa header dan memblokir editor setelah dekompresi GZip. Tidak ada pemuatan assembly atau eksekusi tipe .NET.
+
+Tujuh skenario mouse tambahan dijalankan di luar suite CI, memakai input egui pada ukuran 1143 × 806 dengan pengganti worker yang mencatat permintaan. Tujuh lulus pada pengulangan terakhir. Skenarionya mencakup klik baris untuk peek, klik header untuk urut, Ctrl+klik untuk tab baru, kembali ke tab awal, drag dua baris untuk review move/copy, penolakan drag read-only dan pengosongan clipboard ketika read-only diaktifkan. Pemeriksaan awal toggle memakai koordinat yang meleset. Pengulangan memakai posisi aktual label di bilah status. Tidak ada pesan Windows yang diubah selama simulasi ini.
 
 ## Checklist fase
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.
 - [x] Persetujuan melanjutkan setelah Fase 0. Build EXE hanya melalui Windows runner GitHub.
-- [x] Fase 1 — pembungkus msmq-sys untuk skenario yang dicakup lima uji integrasi Windows.
+- [x] Fase 1 — pembungkus msmq-sys untuk skenario yang dicakup enam uji integrasi Windows.
 - [x] Fase 2 — msmq-core dan mock positif/negatif.
 - [ ] Fase 3 — UI P0 dan pengujian integrasi MSMQ.
 - [ ] Fase 4 — fitur P1 dan regresi.
 - [ ] Fase 5 — fitur P2 dan regresi.
-- [x] Fase 6 — CI/CD, installer, uji otomatis Windows dan rilis tag v0.1.0.
+- [x] Fase 6 — CI/CD, installer, uji otomatis Windows dan rilis tag v0.1.0 serta v0.2.0.
 
 Setiap fase memerlukan hasil uji aktual, pembaruan checklist dan commit. Bukti dokumentasi bukan bukti kelulusan fitur. Hasil pemeriksaan Fase 0 pada Linux menggunakan Python, Pandoc (GFM), curl dan REA CLI 7.1.0 pada 14 Desember 2026
 
@@ -257,7 +285,7 @@ Pemeriksaan ulang REA 7.1.0 setelah registrasi diperbarui menghasilkan `healthy=
 
 Run `49303652781` pada `9afb5ea` lulus pada langkah lima uji MSMQ dengan layanan Windows aktif. Cakupan mencakup penolakan peek oleh DACL, pembacaan 100.001 ID dalam halaman 500 tanpa konsumsi, label Unicode dan body 1 MiB, purge dan queue yang sudah dihapus, rollback dan commit transaksi lokal, serta kegagalan nama host .invalid. Uji tersebut membuktikan perilaku API pada fixture privat. UI interaktif, remote nyata dan AD masih **BELUM TERVERIFIKASI**.
 
-Ketiga tes input egui yang ditambahkan pada `f8071bc` telah lulus di Windows. Hasil run terbaru dirangkum di bagian hasil verifikasi Windows.
+Ketiga tes input egui yang ditambahkan pada `f8071bc` telah lulus di Windows. Bagian versi 0.2.0 mencatat hasil lanjutan.
 
 <!-- refs -->
 
