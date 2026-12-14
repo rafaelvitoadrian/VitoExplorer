@@ -201,6 +201,10 @@ Clippy Windows MSVC lulus setelah perbaikan enum dan pembacaan UTF-16. Sembilan 
 
 Sebelas uji core dan dua uji sys lulus, termasuk round-trip arsip, penolakan file rusak, XPath namespace dan JSONPath. Clippy Windows MSVC lulus. Editor UTF-8 dan kolom kustom dibatasi 64 KiB per body. Filter dan satu kolom hasil bekerja per halaman. Definisi arsip diterapkan ke queue aktif dengan tipe transaksi sama. Izin memakai SDDL. Semua alur Windows belum dijalankan.
 
+### Fase 5 · catatan verifikasi
+
+Empat belas uji core dan dua uji sys lulus. Clippy MSVC lulus setelah tipe channel progress dikoreksi. Uji meliputi overflow, cancel, kegagalan parsial dan header NRBF. Deteksi bersifat heuristik dan editor dinonaktifkan untuk dugaan NRBF. Uji beban di Windows belum dijalankan.
+
 <!-- refs -->
 
 [ad]: <https://learn.microsoft.com/en-us/previous-versions/windows/desktop/msmq/ms705032(v=vs.85)>

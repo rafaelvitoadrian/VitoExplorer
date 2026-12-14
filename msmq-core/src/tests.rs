@@ -183,3 +183,45 @@ fn reject_remote_duplicate_empty() {
     r.selection.clear();
     assert!(prepare(&b, r).is_err());
 }
+
+#[test]
+fn nrbf_prefix_only() {
+    let mut bytes = [0; 17];
+    bytes[9] = 1;
+    assert!(likely_nrbf(&bytes));
+    assert!(!likely_nrbf(&bytes[..16]));
+    bytes[13] = 1;
+    assert!(!likely_nrbf(&bytes));
+}
+#[test]
+fn bulk_validation_and_cancellation() {
+    assert!(bulk::total(usize::MAX, 2).is_err());
+    assert!(bulk::total(1, 0).is_err());
+    let (b, mut r) = setup();
+    r.action = Action::Bulk {
+        repetitions: 3,
+        delay: 0,
+    };
+    let progress = bulk::Progress::default();
+    progress.cancel();
+    assert!(execute_with_progress(&b, prepare(&b, r.clone()).unwrap(), false, &progress).is_err());
+    assert_eq!(b.target.get(), 0);
+    let progress = bulk::Progress::default();
+    execute_with_progress(&b, prepare(&b, r).unwrap(), false, &progress).unwrap();
+    assert_eq!(progress.sent(), 6);
+    assert_eq!(b.target.get(), 6);
+}
+#[test]
+fn bulk_stops_at_failed_send() {
+    let (b, mut r) = setup();
+    b.fail_send.set(true);
+    r.action = Action::Bulk {
+        repetitions: 3,
+        delay: 0,
+    };
+    assert!(matches!(
+        execute(&b, prepare(&b, r).unwrap(), false),
+        Err(Error::Partial { done: 1, .. })
+    ));
+    assert_eq!(b.target.get(), 1);
+}

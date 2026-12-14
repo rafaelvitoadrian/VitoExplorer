@@ -46,6 +46,10 @@ struct App {
     active: usize,
 }
 enum Dialog {
+    Bulk {
+        repetitions: usize,
+        delay: u64,
+    },
     Create {
         label: String,
         private: bool,
@@ -72,6 +76,7 @@ struct Session {
     host: String,
     read_only: bool,
     busy: bool,
+    bulk: bool,
     entries: Vec<Entry>,
     queue: Option<Queue>,
     rows: Vec<Header>,
@@ -96,6 +101,7 @@ impl Session {
             host,
             read_only: true,
             busy: false,
+            bulk: false,
             entries: vec![],
             queue: None,
             rows: vec![],
@@ -146,6 +152,9 @@ impl Session {
             && let Some(reply) = self.worker.receive()
         {
             self.busy = false;
+            if self.dialog.is_none() {
+                self.bulk = false;
+            }
             match reply {
                 Err(e) => self.status = e,
                 Ok(Update::Notice(s)) => self.status = s,
@@ -292,6 +301,12 @@ impl Session {
                 })
             }
             ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
+                if ui.button("Kirim massal…").clicked() {
+                    self.dialog = Some(Dialog::Bulk {
+                        repetitions: 1,
+                        delay: 100,
+                    })
+                }
                 if ui.button("Hapus pesan…").clicked() {
                     self.review(Action::Delete)
                 }
@@ -378,7 +393,12 @@ impl Session {
             }
             if ui
                 .add_enabled(
-                    self.can_write() && self.selected.len() == 1 && self.preview.is_some(),
+                    self.can_write()
+                        && self.selected.len() == 1
+                        && self
+                            .preview
+                            .as_ref()
+                            .is_some_and(|p| !msmq_core::likely_nrbf(&p.msg.body)),
                     egui::Button::new("Edit dan kirim…"),
                 )
                 .clicked()
@@ -517,6 +537,12 @@ impl Session {
                 ui.selectable_value(&mut self.view, i, *label);
             }
         });
+        if msmq_core::likely_nrbf(&p.msg.body) {
+            ui.colored_label(
+                Color32::GOLD,
+                "Dugaan .NET BinaryFormatter / NRBF · hanya baca · tanpa deserialisasi",
+            );
+        }
         if p.msg.body.len() > 65536 || p.msg.extension.len() > 16384 {
             ui.colored_label(
                 Color32::GOLD,
@@ -535,6 +561,19 @@ impl Session {
         egui::Modal::new(egui::Id::new("review")).show(ctx, |ui| {
             ui.set_width(450.);
             match &mut dialog {
+                Dialog::Bulk { repetitions, delay } => {
+                    ui.heading("Kirim massal ke queue aktif");
+                    ui.add(
+                        egui::DragValue::new(repetitions)
+                            .range(1..=100000)
+                            .suffix(" pengulangan"),
+                    );
+                    ui.add(egui::DragValue::new(delay).range(0..=60000).suffix(" ms"));
+                    ui.label(format!(
+                        "Total {} pesan",
+                        self.selected.len() * *repetitions
+                    ));
+                }
                 Dialog::Edit { label, body, keep } => {
                     ui.heading("Edit dan kirim ulang · UTF-8");
                     ui.text_edit_singleline(label);
@@ -610,7 +649,11 @@ impl Session {
                     })
                 }
             }
-            Dialog::Confirm(p) => self.dispatch(Job::Apply(*p)),
+            Dialog::Bulk { repetitions, delay } => self.review(Action::Bulk { repetitions, delay }),
+            Dialog::Confirm(p) => {
+                self.bulk = p.is_bulk();
+                self.dispatch(Job::Apply(*p))
+            }
             Dialog::Props(s) => self.review(Action::Configure(s)),
             Dialog::Create { label, private, tx } => match mq::path(".", &label, private) {
                 Ok(path) => self.dispatch(Job::Create(path, tx)),
@@ -694,6 +737,13 @@ impl eframe::App for App {
         let s = &mut self.sessions[self.active];
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                if s.busy && s.bulk {
+                    ui.label(format!("{} terkirim", s.worker.progress.sent()));
+                    if ui.button("Hentikan").clicked() {
+                        s.worker.progress.cancel()
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(150));
+                }
                 if s.busy {
                     ui.spinner();
                 }

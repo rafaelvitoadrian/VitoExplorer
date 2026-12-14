@@ -34,13 +34,16 @@ pub enum Update {
     Values(Vec<String>),
 }
 type Reply = Result<Update, String>;
+use msmq_core::bulk::Progress;
+use std::sync::Arc;
 pub struct Worker {
-    tx: Sender<Job>,
+    pub progress: Arc<Progress>,
+    tx: Sender<(Job, Arc<Progress>)>,
     rx: Receiver<Reply>,
 }
 impl Worker {
     pub fn new(ctx: egui::Context) -> Self {
-        let (tx, requests) = mpsc::channel();
+        let (tx, requests) = mpsc::channel::<(Job, Arc<Progress>)>();
         let (results, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _com = match mq::Apartment::enter() {
@@ -52,8 +55,8 @@ impl Worker {
                 }
             };
             let mut pages = Pages::default();
-            for job in requests {
-                let reply = process(job, &mut pages).map_err(|e| e.to_string());
+            for (job, progress) in requests {
+                let reply = process(job, &mut pages, &progress).map_err(|e| e.to_string());
                 if let Err(ref e) = reply {
                     tracing::warn!(error=%e,"MSMQ operation failed");
                 }
@@ -63,10 +66,15 @@ impl Worker {
                 ctx.request_repaint();
             }
         });
-        Self { tx, rx }
+        Self {
+            tx,
+            rx,
+            progress: Arc::default(),
+        }
     }
-    pub fn send(&self, job: Job) -> bool {
-        self.tx.send(job).is_ok()
+    pub fn send(&mut self, job: Job) -> bool {
+        self.progress = Arc::default();
+        self.tx.send((job, self.progress.clone())).is_ok()
     }
     pub fn receive(&self) -> Option<Reply> {
         match self.rx.try_recv() {
@@ -102,7 +110,7 @@ impl Pages {
         Ok(Update::Rows(rows, index))
     }
 }
-fn process(job: Job, pages: &mut Pages) -> msmq_core::Result<Update> {
+fn process(job: Job, pages: &mut Pages, progress: &Progress) -> msmq_core::Result<Update> {
     let b = Windows;
     use msmq_core::{Error, archive, archive::Data, column::Column};
     let file = || rfd::FileDialog::new().add_filter("Arsip VE", &["ve"]);
@@ -170,7 +178,13 @@ fn process(job: Job, pages: &mut Pages) -> msmq_core::Result<Update> {
         Job::Review(r) => Update::Review(Box::new(msmq_core::prepare(&b, r)?)),
         Job::Apply(plan) => {
             pages.cursor = None;
-            msmq_core::execute(&b, plan, false)?;
+            msmq_core::execute_with_progress(&b, plan, false, progress)?;
+            if progress.sent() > 0 {
+                return Ok(Update::Changed(format!(
+                    "{} pesan dikirim",
+                    progress.sent()
+                )));
+            }
             Update::Changed("Operasi selesai. Periksa jumlah terbaru.".into())
         }
         Job::Create(path, transactional) => {

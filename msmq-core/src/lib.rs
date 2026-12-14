@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod archive;
+pub mod bulk;
 pub mod column;
 use msmq_sys as mq;
 pub use msmq_sys::{Header, Key, Message, Settings};
@@ -44,6 +45,7 @@ impl Queue {
 pub enum Action {
     Restore(Vec<Message>),
     Permissions { before: String, after: String },
+    Bulk { repetitions: usize, delay: u64 },
     Purge,
     DeleteQueue,
     Configure(Settings),
@@ -67,10 +69,17 @@ pub struct Plan {
     count: u32,
 }
 impl Plan {
+    pub fn is_bulk(&self) -> bool {
+        matches!(self.request.action, Action::Bulk { .. })
+    }
     pub fn description(&self) -> String {
         let r = &self.request;
         let n = r.selection.len();
         let op = match &r.action {
+            Action::Bulk { repetitions, delay } => format!(
+                "Kirim {} pesan ke queue ini dari {n} template, jeda {delay} ms. Setiap pesan dikirim terpisah. Batal hanya menghentikan sisanya.",
+                n * repetitions
+            ),
             Action::Purge => format!("Purge seluruh {} pesan", self.count),
             Action::DeleteQueue => format!("Hapus queue beserta {} pesan", self.count),
             Action::Configure(s) => format!("Ubah properti dari {:?} ke {s:?}", self.source),
@@ -95,6 +104,7 @@ impl Plan {
                 | Action::Replace(_)
                 | Action::Send(_)
                 | Action::Restore(_)
+                | Action::Bulk { .. }
         ) {
             description.push_str("\nMSMQ membuat Message ID dan lookup ID baru. Waktu kirim, tiba, pengirim dan urutan dapat berubah. Hanya body, extension, label, correlation ID, prioritas, delivery, body type dan AppSpecific disalin.");
         }
@@ -130,6 +140,13 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
     q.writable()?;
     let source = b.settings(q)?;
     let target = match &request.action {
+        Action::Bulk { repetitions, delay } => {
+            bulk::total(request.selection.len(), *repetitions)?;
+            if *delay > 60000 {
+                return Err(Error::Refused("Maksimal jeda 60 detik"));
+            }
+            None
+        }
         Action::Restore(items) => {
             if items.is_empty() {
                 return Err(Error::Refused("Arsip kosong"));
@@ -198,6 +215,14 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
 // Consume a reviewed plan exactly once. Revalidate permissions and the observed
 // queue state after the confirmation window, before opening any write handle.
 pub fn execute<B: Backend>(b: &B, plan: Plan, read_only: bool) -> Result<()> {
+    execute_with_progress(b, plan, read_only, &bulk::Progress::default())
+}
+pub fn execute_with_progress<B: Backend>(
+    b: &B,
+    plan: Plan,
+    read_only: bool,
+    progress: &bulk::Progress,
+) -> Result<()> {
     if read_only {
         return Err(Error::Refused("Koneksi menjadi read-only"));
     }
@@ -214,6 +239,16 @@ pub fn execute<B: Backend>(b: &B, plan: Plan, read_only: bool) -> Result<()> {
     let r = current.request;
     let q = &r.queue;
     match &r.action {
+        Action::Bulk { repetitions, delay } => {
+            return bulk::send(
+                b,
+                &r,
+                current.source.transactional,
+                *repetitions,
+                *delay,
+                progress,
+            );
+        }
         Action::Permissions { after, .. } => return Ok(b.set_permissions(q, after)?),
         Action::Purge => return Ok(b.purge(q)?),
         Action::DeleteQueue => return Ok(b.delete(q)?),
@@ -353,6 +388,11 @@ impl Backend for Windows {
     fn configure(&self, q: &Queue, s: &Settings) -> mq::Result<()> {
         mq::configure(&q.format, s)
     }
+}
+
+/// Recognize only the NRBF SerializedStreamHeader, without loading types or records.
+pub fn likely_nrbf(bytes: &[u8]) -> bool {
+    bytes.len() >= 17 && bytes[0] == 0 && bytes[9..17] == [1, 0, 0, 0, 0, 0, 0, 0]
 }
 #[cfg(test)]
 mod tests;
