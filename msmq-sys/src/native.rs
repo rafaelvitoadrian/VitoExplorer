@@ -158,9 +158,14 @@ impl Drop for Props {
                 let field = &*self.values[i].Anonymous.Anonymous;
                 let data = &field.Anonymous;
                 let addr: *mut std::ffi::c_void = match field.vt {
-                    VT_LPWSTR => data.pwszVal.0.cast(),
+                    VT_LPWSTR if self.ids[i] != PROPID_MGMT_QUEUE_SUBQUEUE_NAMES => {
+                        data.pwszVal.0.cast()
+                    }
                     VT_CLSID => data.puuid.cast(),
-                    tag if tag == VT_VECTOR | VT_LPWSTR => {
+                    tag if tag == VT_VECTOR | VT_LPWSTR
+                        || (tag == VT_LPWSTR
+                            && self.ids[i] == PROPID_MGMT_QUEUE_SUBQUEUE_NAMES) =>
+                    {
                         let list = data.calpwstr;
                         if list.pElems.is_null() {
                             continue;
@@ -255,7 +260,24 @@ pub fn outgoing_queues(host: &str) -> Result<Vec<String>> {
 fn machine_list(host: &str, id: u32) -> Result<Vec<String>> {
     let f = management(host, "MACHINE", &[id])?;
 
-    let list = unsafe { f.get(id, VT_VECTOR | VT_LPWSTR)?.calpwstr };
+    string_list(&f, id)
+}
+pub fn subqueues(parent: &str) -> Result<Vec<String>> {
+    let id = PROPID_MGMT_QUEUE_SUBQUEUE_NAMES;
+    let info = management(".", &format!("QUEUE={parent}"), &[id])?;
+    string_list(&info, id)
+}
+fn string_list(f: &Props, id: u32) -> Result<Vec<String>> {
+    let data = f.get(id, VT_VECTOR | VT_LPWSTR).or_else(|error| {
+        // This property is documented as VT_LPWSTR with a CALPWSTR union member.
+        if id == PROPID_MGMT_QUEUE_SUBQUEUE_NAMES {
+            f.get(id, VT_LPWSTR)
+        } else {
+            Err(error)
+        }
+    })?;
+    let list = unsafe { data.calpwstr };
+
     let mut names = Vec::new();
     if list.pElems.is_null() {
         return Ok(names);

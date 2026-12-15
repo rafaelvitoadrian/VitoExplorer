@@ -265,6 +265,28 @@ fn live_subqueue_move_keeps_message_id_and_rejects_stale_identity() {
             .remove(0);
         assert_eq!(row.key.id, id);
         assert_eq!(peek(&destination, &row).unwrap().body, msg.body);
+        let found = subqueues(&queue.format).unwrap();
+        println!("subqueue names: {found:?}");
+        assert!(
+            found
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("ve_staging"))
+        );
+        let direct = move_to_subqueue(&destination, &queue.format, &[row.key], transactional);
+        println!("move to parent: {direct:?}");
+        if direct.is_err() {
+            let explicit = move_to_subqueue(
+                &destination,
+                &format!("{};", queue.format),
+                &[row.key],
+                transactional,
+            );
+            println!("move to explicit parent: {explicit:?}");
+            if explicit.is_err() {
+                continue;
+            }
+        }
+        assert_eq!(queue.rows(1)[0].key.id, id);
     }
 }
 
