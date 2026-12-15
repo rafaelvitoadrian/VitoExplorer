@@ -2,7 +2,7 @@
 
 **VitoExplorer VE untuk Microsoft Message Queuing di Windows x64.** Tabel memuat persyaratan dan usulan. Rincian pengujian versi awal tersedia di [hasil verifikasi Windows](#hasil-verifikasi-windows). Catatan fase di bawah merekam kondisi pada saat masing-masing fase dikerjakan.
 
-Buka [hasil dan batas verifikasi v0.3.0](#rilis-v030) untuk versi terbaru.
+Buka [hasil dan batas verifikasi v0.4.0](#rilis-v040) untuk versi terbaru.
 
 ## Cara membaca hasil riset
 
@@ -257,11 +257,23 @@ e15d384bd45e63b9a7738197562eb7510022ef172d33daae1eabbb864e6d0688
 - **WCF** mendukung pratinjau read-only untuk subset MS-NBFX mandiri. Framing WCF, dictionary dan array belum didukung. Lihat [MS-NBFX](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-nbfx/).
 - **Cakupan tersisa** mencakup AD dan remote antarmesin nyata, impor langsung arsip .mq Cogin, drag keluar antarjendela, penemuan otomatis subqueue, perpindahan dari subqueue ke induk, dan verifikasi seluruh alur di desktop. Proyek VE menggunakan format sendiri.
 
-## Pengembangan 0.4.0
+## Rilis v0.4.0
+
+Windows CI pada tag 634e551 menghasilkan **52 tes lulus dan 0 gagal** pada 15 Desember 2026. Jumlah mencakup 31 tes core, 3 sys, 10 aplikasi dan 8 tes layanan MSMQ. Fixture test_ve_ memverifikasi penemuan subqueue, pemindahan ke subqueue saudara dan pengembalian ke induk dengan Message ID asli. Probe AD dan antarmesin tetap opsional dan belum dijalankan. [Hasil CI](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49461625524)
+
+Uji installer membuka dua jendela native. Tes aplikasi memeriksa penolakan drop di luar target, tujuan read-only, dan sumber nonaktif dengan koordinat simulasi. Drag dengan mouse fisik lintas DPI belum diuji secara manual.
+
+Installer publik berukuran 5.732.187 byte. SHA-256 unduhan cocok dengan log runner dan catatan rilis. [Unduh EXE](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v0.4.0/VitoExplorer-VE-Setup-x64.exe)
+
+```text
+6ecf604a007ef9a46cd96947192176d358f7ce1df01a083929d4064e245dc277
+```
+
+### Cakupan 0.4.0
 
 - Subqueue lokal terdaftar melalui MQMgmtGetInfo. Aksi **Return to Parent Queue** dan **Move to Subqueue** memakai MQMoveMessage, memeriksa Message ID dan jumlah sumber saat peninjauan, serta mempertahankan Message ID. Perpindahan pada queue transactional memakai satu transaksi.
 - **New Window** membuka jendela native dalam satu proses. Seret ke queue tujuan atau tabel pesan pada jendela VE lain. Ctrl memilih copy. Aplikasi memeriksa jendela yang berada di bawah pointer, mode baca saja, dan identitas sumber sebelum membuka konfirmasi.
-- WCF membaca dictionary statis MS-NBFS, dictionary sesi yang disertakan dalam capture, serta satu sized atau unsized envelope MS-NMF dengan encoding biner. Pratinjau membatasi input dan keluaran, serta melaporkan record yang belum didukung. Dictionary yang bergantung pada capture pesan sebelumnya, upgrade transport dan beberapa typed record masih di luar cakupan.
+- WCF membaca dictionary statis MS-NBFS, dictionary sesi yang disertakan dalam capture, serta satu sized atau unsized envelope MS-NMF dengan encoding biner. Pratinjau membatasi input dan keluaran, serta melaporkan record yang belum didukung. Dictionary yang bergantung pada capture pesan sebelumnya, upgrade transport dan beberapa typed record masih di luar cakupan. Dictionary statis berasal dari .NET WCF dan didistribusikan dengan lisensi MIT. [Sumber dictionary](https://github.com/dotnet/wcf/blob/2c92580316c5152949f2d4fb2c50e13af56ae8b7/src/System.ServiceModel.Primitives/src/System/ServiceModel/ServiceModelStringsVersion1.cs)
 - Format arsip .mq milik Cogin belum memiliki sampel atau spesifikasi yang tersedia di workspace. Impor CSV teks dan body mentah tetap tersedia. Probe Active Directory dan MSMQ antarmesin belum dijalankan tanpa lingkungan domain dan host uji terpisah.
 
 ## Checklist fase
@@ -273,7 +285,7 @@ e15d384bd45e63b9a7738197562eb7510022ef172d33daae1eabbb864e6d0688
 - [ ] Fase 3 — UI P0 dan pengujian integrasi MSMQ.
 - [ ] Fase 4 — fitur P1 dan regresi.
 - [ ] Fase 5 — fitur P2 dan regresi.
-- [x] Fase 6 — CI/CD, installer, uji otomatis Windows dan rilis tag v0.1.0, v0.2.0 dan v0.3.0.
+- [x] Fase 6 — CI/CD, installer, uji otomatis Windows dan rilis tag v0.1.0 sampai v0.4.0.
 
 Setiap fase memerlukan hasil uji aktual, pembaruan checklist dan commit. Bukti dokumentasi bukan bukti kelulusan fitur. Hasil pemeriksaan Fase 0 pada Linux menggunakan Python, Pandoc (GFM), curl dan REA CLI 7.1.0 pada 14 Desember 2026
 
