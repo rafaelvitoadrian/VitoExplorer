@@ -594,7 +594,7 @@ impl Session {
                 } else if let Some(mut queue) = self.queue.clone() {
                     queue.name.push_str(&format!(";{name}"));
                     queue.format.push_str(&format!(";{name}"));
-                    queue.read_only = true;
+                    queue.read_only = self.read_only;
                     self.open(Some(queue), None, true);
                 }
             }

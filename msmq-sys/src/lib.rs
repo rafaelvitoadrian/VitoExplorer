@@ -100,17 +100,16 @@ pub fn path(host: &str, name: &str, private: bool) -> Result<String> {
     ))
 }
 pub fn subqueue_name(name: &str) -> Result<&str> {
-    if name.is_empty()
-        || name.len() > 32
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    if name.trim().is_empty()
+        || name.encode_utf16().count() > 32
+        || name.contains(['\\', '/', ';', ':', ',', '=', '*', '?'])
+        || name.chars().any(char::is_control)
         || ["JOURNAL", "DEADLETTER", "DEADXACT"]
             .iter()
             .any(|s| name.eq_ignore_ascii_case(s))
     {
         return Err(Error::Invalid(
-            "Use 1–32 letters, digits, underscores or hyphens for a subqueue",
+            "Use a valid subqueue name of 1–32 UTF-16 units",
         ));
     }
     Ok(name)

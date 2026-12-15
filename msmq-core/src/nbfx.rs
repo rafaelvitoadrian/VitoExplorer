@@ -6,7 +6,7 @@ use quick_xml::{
 
 type Decode<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Truncated or invalid binary XML";
-const UNSUPPORTED: &str = "Unsupported WCF record (dictionary, array, framing or typed value)";
+const UNSUPPORTED: &str = "Unsupported WCF framing or binary XML record";
 struct Input<'a>(&'a [u8]);
 const LIMIT: usize = 65_536;
 impl<'a> Input<'a> {
@@ -77,6 +77,27 @@ fn validate_name(name: &str) -> Decode<&str> {
     Ok(name)
 }
 impl<'a> Input<'a> {
+    fn unicode(&mut self, len: usize) -> Decode<String> {
+        if !len.is_multiple_of(2) {
+            return Err(INVALID);
+        }
+        let bytes = self.take(len)?;
+        let words = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes);
+        char::decode_utf16(words)
+            .map(|c| {
+                let c = c.map_err(|_| INVALID)?;
+                if c < ' ' && !matches!(c, '\t' | '\r' | '\n') {
+                    return Err(INVALID);
+                }
+                Ok(c)
+            })
+            .collect()
+    }
     fn text(&mut self, tag: u8, session: &[&'a str]) -> Decode<String> {
         Ok(match tag & !1 {
             0x80 => "0".into(),
@@ -87,6 +108,8 @@ impl<'a> Input<'a> {
             0x8a => i16::from_le_bytes(self.integer()?).to_string(),
             0x8c => i32::from_le_bytes(self.integer()?).to_string(),
             0x8e => i64::from_le_bytes(self.integer()?).to_string(),
+            0x90 => float_text(f64::from(f32::from_le_bytes(self.integer()?))),
+            0x92 => float_text(f64::from_le_bytes(self.integer()?)),
             0x98 => {
                 let n = usize::from(self.byte()?);
                 self.utf8(n)?.into()
@@ -107,8 +130,27 @@ impl<'a> Input<'a> {
                 1 => "true".into(),
                 _ => return Err(INVALID),
             },
+            0xb6 => {
+                let n = usize::from(self.byte()?);
+                self.unicode(n)?
+            }
+            0xb8 => {
+                let n = usize::from(u16::from_le_bytes(self.integer()?));
+                self.unicode(n)?
+            }
+            0xba => {
+                let n = u32::from_le_bytes(self.integer()?) as usize;
+                self.unicode(n)?
+            }
             _ => return Err(UNSUPPORTED),
         })
+    }
+}
+fn float_text(value: f64) -> String {
+    match value {
+        f64::INFINITY => "INF".into(),
+        f64::NEG_INFINITY => "-INF".into(),
+        _ => value.to_string(),
     }
 }
 pub fn preview(bytes: &[u8]) -> Decode<String> {

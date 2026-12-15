@@ -41,6 +41,26 @@ impl Queue {
                 .rsplit_once(';')
                 .is_some_and(|(_, suffix)| matches!(suffix, "JOURNAL" | "DEADLETTER" | "DEADXACT"))
     }
+    pub fn subqueue_parent(&self) -> Option<Queue> {
+        if self.host != "." || self.format.to_ascii_uppercase().starts_with("DIRECT=") {
+            return None;
+        }
+        let (format, suffix) = self.format.split_once(';')?;
+        let (name, leaf) = self.name.split_once(';')?;
+        if !leaf.eq_ignore_ascii_case(suffix)
+            || mq::subqueue_name(suffix).is_err()
+            || format.is_empty()
+        {
+            return None;
+        }
+        Some(Queue {
+            host: self.host.clone(),
+            name: name.into(),
+            format: format.into(),
+            read_only: self.read_only,
+            remote_transactional: None,
+        })
+    }
     pub fn writable(&self) -> Result<()> {
         if self.read_only {
             return Err(Error::Refused("Koneksi read-only"));
@@ -73,6 +93,7 @@ impl Queue {
 pub enum Action {
     Restore(Vec<Message>),
     Subqueue(String),
+    ReturnToParent,
     Replay(Queue),
     Permissions {
         before: String,
@@ -127,6 +148,13 @@ impl Plan {
             Action::Purge => format!("Purge seluruh {} pesan", self.count),
             Action::DeleteQueue => format!("Hapus queue beserta {} pesan", self.count),
             Action::Configure(s) => format!("Ubah properti dari {:?} ke {s:?}", self.source),
+            Action::ReturnToParent => format!(
+                "Return {n} messages to {}. MSMQ preserves their message IDs.",
+                r.queue
+                    .subqueue_parent()
+                    .map(|parent| parent.name)
+                    .unwrap_or_default()
+            ),
             Action::Subqueue(name) => {
                 format!("Move {n} messages to subqueue {name}. MSMQ preserves their message IDs.")
             }
@@ -211,7 +239,14 @@ pub trait Backend {
 }
 pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
     let q = &request.queue;
-    q.writable()?;
+    let parent = q.subqueue_parent();
+    match (&request.action, &parent) {
+        (Action::ReturnToParent, Some(parent)) | (Action::Subqueue(_), Some(parent)) => {
+            parent.writable()?
+        }
+        (Action::ReturnToParent, None) => return Err(Error::Refused("Select a local subqueue")),
+        _ => q.writable()?,
+    }
     if q.host != "." {
         match &request.action {
             Action::DeleteQueue
@@ -229,7 +264,7 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
             _ => {}
         }
     }
-    let source = b.settings(q)?;
+    let source = b.settings(parent.as_ref().unwrap_or(q))?;
     let mut balance_targets = Vec::new();
     let target = match &request.action {
         Action::Bulk {
@@ -251,6 +286,12 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
         }
         Action::Subqueue(name) => {
             mq::subqueue_name(name)?;
+            if q.format
+                .split_once(';')
+                .is_some_and(|(_, leaf)| leaf.eq_ignore_ascii_case(name))
+            {
+                return Err(Error::Refused("Choose a different subqueue"));
+            }
             if q.host != "." {
                 return Err(Error::Refused(
                     "Subqueue move requires a local parent queue",
@@ -335,6 +376,7 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
             | Action::Replace(_)
             | Action::Replay(_)
             | Action::Subqueue(_)
+            | Action::ReturnToParent
             | Action::Balance(_)
     ) {
         let mut unique = HashSet::new();
@@ -395,6 +437,9 @@ pub fn execute_with_progress<B: Backend>(
                 *delay,
                 progress,
             );
+        }
+        Action::ReturnToParent => {
+            return Ok(b.subqueue_move(q, "", &r.selection, current.source.transactional)?);
         }
         Action::Subqueue(name) => {
             return Ok(b.subqueue_move(q, name, &r.selection, current.source.transactional)?);
@@ -518,7 +563,19 @@ impl Backend for Windows {
         mq::settings(&q.format)
     }
     fn count(&self, q: &Queue) -> mq::Result<u32> {
-        let _open = mq::Cursor::open(&q.format)?;
+        let mut cursor = mq::Cursor::open(&q.format)?;
+        if q.subqueue_parent().is_some() {
+            let mut count = 0u32;
+            loop {
+                let rows = cursor.page(1000)?;
+                count = count
+                    .checked_add(rows.len() as u32)
+                    .ok_or(mq::Error::Invalid("Subqueue count exceeds u32"))?;
+                if rows.len() < 1000 {
+                    return Ok(count);
+                }
+            }
+        }
         Ok(mq::stats(&q.host, &q.format)?.0)
     }
     fn read(&self, q: &Queue, h: &Header) -> mq::Result<Message> {
@@ -566,7 +623,16 @@ impl Backend for Windows {
         headers: &[Header],
         transactional: bool,
     ) -> mq::Result<()> {
-        let target = format!("{};{}", q.format, mq::subqueue_name(name)?);
+        let parent = q
+            .format
+            .split_once(';')
+            .map_or(q.format.as_str(), |(parent, _)| parent);
+        let target = if name.is_empty() {
+            parent.to_owned()
+        } else {
+            format!("{parent};{}", mq::subqueue_name(name)?)
+        };
+
         let keys = headers.iter().map(|h| h.key).collect::<Vec<_>>();
         mq::move_to_subqueue(&q.format, &target, &keys, transactional)
     }

@@ -347,7 +347,7 @@ impl App {
             s.modal(ctx)
         }
         self.connect_dialog(ctx);
-        self.released = windows::capture(ctx, self.bounds);
+        self.released = windows::capture(ctx);
     }
 }
 impl Session {
@@ -435,6 +435,7 @@ impl Session {
             ("Private", "Private Queues"),
             ("System", "System Queues"),
             ("Journal", "Journals"),
+            ("Subqueue", "Subqueues"),
         ] {
             if group == "Public"
                 && !self.entries.iter().any(|e| e.group == group)
@@ -529,8 +530,9 @@ impl Session {
         if r.enabled() && q.writable().is_ok() {
             self.add_drop_zone(ui.ctx(), r.interact_rect, q.clone());
         }
-        if let Some(payload) = r.dnd_release_payload::<Transfer>()
-            && payload.viewport == ui.ctx().viewport_id()
+        if egui::DragAndDrop::payload::<Transfer>(ui.ctx())
+            .is_some_and(|payload| payload.viewport == ui.ctx().viewport_id())
+            && let Some(payload) = r.dnd_release_payload::<Transfer>()
             && self.can_write()
             && self.queue.as_ref() == Some(&payload.source)
             && q.writable().is_ok()

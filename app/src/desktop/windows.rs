@@ -114,15 +114,18 @@ fn same_bounds(a: Rect, b: Rect) -> bool {
     (a.min - b.min).abs().max_elem() <= 2. && (a.max - b.max).abs().max_elem() <= 2.
 }
 
-pub(super) fn capture(ctx: &egui::Context, source: Option<Rect>) -> Option<Released> {
-    let source = source?;
+pub(super) fn capture(ctx: &egui::Context) -> Option<Released> {
     if !ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary)) {
         return None;
     }
     let payload = egui::DragAndDrop::payload::<Transfer>(ctx)?;
-    if payload.viewport != ctx.viewport_id() {
-        return None;
-    }
+    let zoom = ctx.zoom_factor();
+    let source = ctx.input(|input| {
+        let viewport = input.raw.viewports.get(&payload.viewport)?;
+        let rect = viewport.inner_rect?;
+        let scale = zoom * viewport.native_pixels_per_point?;
+        Some(Rect::from_min_max(rect.min * scale, rect.max * scale))
+    })?;
     let mut cursor = POINT::default();
     let mut origin = POINT::default();
     let mut client = RECT::default();
@@ -158,11 +161,12 @@ pub(super) fn capture(ctx: &egui::Context, source: Option<Rect>) -> Option<Relea
 
 impl Desktop {
     fn route(&mut self, ctx: &egui::Context) {
-        let Some((source, release)) = self
-            .windows
-            .iter_mut()
-            .find_map(|(id, window)| window.released.take().map(|release| (*id, release)))
-        else {
+        let Some((source, release)) = self.windows.iter_mut().find_map(|(_, window)| {
+            window
+                .released
+                .take()
+                .map(|release| (release.transfer.viewport, release))
+        }) else {
             return;
         };
         let mut targets = self.windows.iter().filter(|(id, app)| {
@@ -219,5 +223,61 @@ impl Desktop {
             self.transfer = Some((source, target));
             ctx.send_viewport_cmd_to(source, egui::ViewportCommand::Focus);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routing_uses_native_bounds_and_the_drop_zone() {
+        let ctx = egui::Context::default();
+        let mut desktop = Desktop::new(&ctx, true);
+        desktop.windows[0].1.sessions[0].read_only = false;
+        let queue = |name: &str| Queue {
+            host: ".".into(),
+            name: format!(".\\PRIVATE$\\{name}"),
+            format: format!("PRIVATE={name}"),
+            read_only: false,
+            remote_transactional: None,
+        };
+        let source = queue("test_route_source");
+        let destination = queue("test_route_destination");
+        desktop.windows[0].1.sessions[0].queue = Some(source.clone());
+        let bounds = Rect::from_min_size(pos2(1100., 100.), egui::vec2(950., 700.));
+        desktop.windows[1].1.bounds = Some(bounds);
+        let target = &mut desktop.windows[1].1.sessions[0];
+        target.read_only = false;
+        target.drop_zones.push((
+            Rect::from_min_size(pos2(1200., 180.), egui::vec2(100., 30.)),
+            destination,
+        ));
+
+        let release = |cursor| Released {
+            transfer: std::sync::Arc::new(Transfer {
+                viewport: ViewportId::ROOT,
+                source: source.clone(),
+                rows: vec![Header::default()],
+                cut: false,
+            }),
+            copy: true,
+            cursor,
+            target: bounds,
+        };
+        desktop.windows[0].1.released = Some(release(pos2(1600., 300.)));
+        desktop.route(&ctx);
+        assert!(desktop.transfer.is_none());
+        desktop.windows[1].1.sessions[0].read_only = true;
+        desktop.windows[0].1.released = Some(release(pos2(1220., 190.)));
+        desktop.route(&ctx);
+        assert!(desktop.transfer.is_none());
+
+        // A geometry match alone cannot dispatch from an inactive source.
+        desktop.windows[1].1.sessions[0].read_only = false;
+        desktop.windows[0].1.sessions[0].queue = None;
+        desktop.windows[0].1.released = Some(release(pos2(1220., 190.)));
+        desktop.route(&ctx);
+        assert!(desktop.transfer.is_none());
     }
 }

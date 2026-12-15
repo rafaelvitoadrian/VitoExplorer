@@ -256,17 +256,17 @@ impl Session {
         }
         if let Some(q) = &self.queue
             && q.host == "."
-            && !q.format.contains(';')
+            && (q.subqueue_parent().is_some() || !q.format.contains(';'))
         {
-            if item(ui, "Open Subqueue…", "", true) {
+            let from_subqueue = q.subqueue_parent().is_some();
+            let move_allowed = (!self.read_only && !q.read_only) && !self.selected.is_empty();
+            if from_subqueue && item(ui, "Return to Parent Queue…", "", move_allowed) {
+                self.review(Action::ReturnToParent);
+            }
+            if item(ui, "Open Subqueue…", "", !from_subqueue) {
                 self.dialog = Some(Dialog::Subqueue(String::new(), false));
             }
-            if item(
-                ui,
-                "Move to Subqueue…",
-                "",
-                self.can_write() && !self.selected.is_empty(),
-            ) {
+            if item(ui, "Move to Subqueue…", "", move_allowed) {
                 self.dialog = Some(Dialog::Subqueue(String::new(), true));
             }
         }

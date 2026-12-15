@@ -631,9 +631,23 @@ fn tree(host: String, read_only: bool, modes: &BTreeMap<String, bool>) -> Update
     };
     let mut errors = Vec::new();
     let mut entries = Vec::new();
+    let mut subqueues = Vec::new();
     let mut add = |group, name: String, format: String| {
         let result = if group == "Journal" {
             mq::journal_stats(&host, format.trim_end_matches(";JOURNAL"))
+        } else if group == "Subqueue" {
+            return entries.push(Entry {
+                group,
+                queue: Queue {
+                    host: host.clone(),
+                    name,
+                    format,
+                    read_only,
+                    remote_transactional: None,
+                },
+                stats: None,
+                error: "Subqueue shares its parent quota".into(),
+            });
         } else {
             mq::stats(&host, &format)
         };
@@ -685,6 +699,18 @@ fn tree(host: String, read_only: bool, modes: &BTreeMap<String, bool>) -> Update
                         direct.clone()
                     };
                     add(group, name.clone(), format.clone());
+                    if local
+                        && !format.starts_with("DIRECT=")
+                        && let Ok(names) = mq::subqueues(&format)
+                    {
+                        for child in names
+                            .into_iter()
+                            .filter(|name| mq::subqueue_name(name).is_ok())
+                        {
+                            subqueues
+                                .push((format!("{name};{child}"), format!("{format};{child}")));
+                        }
+                    }
                     add(
                         "Journal",
                         format!("{name};JOURNAL"),
@@ -704,6 +730,9 @@ fn tree(host: String, read_only: bool, modes: &BTreeMap<String, bool>) -> Update
             label.into(),
             format!("DIRECT=OS:{host}\\SYSTEM$;{kind}"),
         );
+    }
+    for (name, format) in subqueues {
+        add("Subqueue", name, format);
     }
     Update::Tree(entries, errors.join("  "))
 }

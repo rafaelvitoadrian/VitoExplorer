@@ -28,8 +28,9 @@ Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. S
 
 Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote, gunakan **Queue → Set Remote Transaction Mode** dan pilih jenis yang akan diverifikasi oleh MSMQ. Pilih kembali queue setelah daftar diperbarui. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
 
-- **Message → Move to Subqueue** memindahkan pesan dari antrean utama lokal ke subqueue dan mempertahankan Message ID. **Open Subqueue** menampilkan isi subqueue berdasarkan namanya.
+- **Message → Move to Subqueue** memindahkan pesan dari antrean utama lokal ke subqueue dan mempertahankan Message ID. Panel **Subqueues** menampilkan subqueue yang ditemukan oleh MSMQ. **Return to Parent Queue** mengembalikan pesan dengan Message ID yang sama. **Open Subqueue** juga bisa membuka subqueue berdasarkan nama.
 - **Load Balance** membagi seleksi secara bergilir ke queue lokal bertipe sama.
+- Buka **File → New Window** untuk seret pesan ke queue pada jendela VitoExplorer lain. Tahan Ctrl untuk menyalin. Konfirmasi muncul pada jendela sumber.
 - Move antar-queue transactional lokal menggunakan satu transaksi MSMQ. Jika status commit tidak pasti, periksa kedua queue sebelum mencoba lagi.
 - Pada queue nontransactional, aplikasi memverifikasi salinan sebelum menghapus sumber. Gangguan di antara kedua langkah dapat menyisakan duplikat.
 - Pengiriman ulang membuat ID dan waktu kirim baru. Arsip VE dapat memuat data sensitif dalam bentuk terbaca. Simpan di lokasi yang terlindungi.

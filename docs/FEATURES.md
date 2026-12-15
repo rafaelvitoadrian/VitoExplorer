@@ -257,6 +257,13 @@ e15d384bd45e63b9a7738197562eb7510022ef172d33daae1eabbb864e6d0688
 - **WCF** mendukung pratinjau read-only untuk subset MS-NBFX mandiri. Framing WCF, dictionary dan array belum didukung. Lihat [MS-NBFX](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-nbfx/).
 - **Cakupan tersisa** mencakup AD dan remote antarmesin nyata, impor langsung arsip .mq Cogin, drag keluar antarjendela, penemuan otomatis subqueue, perpindahan dari subqueue ke induk, dan verifikasi seluruh alur di desktop. Proyek VE menggunakan format sendiri.
 
+## Pengembangan 0.4.0
+
+- Subqueue lokal terdaftar melalui MQMgmtGetInfo. Aksi **Return to Parent Queue** dan **Move to Subqueue** memakai MQMoveMessage, memeriksa Message ID dan jumlah sumber saat peninjauan, serta mempertahankan Message ID. Perpindahan pada queue transactional memakai satu transaksi.
+- **New Window** membuka jendela native dalam satu proses. Seret ke queue tujuan atau tabel pesan pada jendela VE lain. Ctrl memilih copy. Aplikasi memeriksa jendela yang berada di bawah pointer, mode baca saja, dan identitas sumber sebelum membuka konfirmasi.
+- WCF membaca dictionary statis MS-NBFS, dictionary sesi yang disertakan dalam capture, serta satu sized atau unsized envelope MS-NMF dengan encoding biner. Pratinjau membatasi input dan keluaran, serta melaporkan record yang belum didukung. Dictionary yang bergantung pada capture pesan sebelumnya, upgrade transport dan beberapa typed record masih di luar cakupan.
+- Format arsip .mq milik Cogin belum memiliki sampel atau spesifikasi yang tersedia di workspace. Impor CSV teks dan body mentah tetap tersedia. Probe Active Directory dan MSMQ antarmesin belum dijalankan tanpa lingkungan domain dan host uji terpisah.
+
 ## Checklist fase
 
 - [x] Fase 0 — identifikasi statis unggahan, inventaris sumber publik, prioritas, batas verifikasi dan rancangan pengujian.

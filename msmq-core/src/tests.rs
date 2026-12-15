@@ -335,3 +335,19 @@ fn remote_transactional_queue_rejects_mutations_requiring_local_receive() {
     request.queue.remote_transactional = None;
     assert!(prepare(&b, request).is_err());
 }
+
+#[test]
+fn parent_move_requires_a_local_named_subqueue_and_write_access() {
+    let (backend, mut request) = setup();
+    request.action = Action::ReturnToParent;
+    assert!(prepare(&backend, request.clone()).is_err());
+    request.queue.name.push_str(";repair");
+    request.queue.format.push_str(";repair");
+    assert!(prepare(&backend, request.clone()).is_ok());
+    request.queue.read_only = true;
+    assert!(prepare(&backend, request.clone()).is_err());
+    request.queue.read_only = false;
+    request.queue.name = "other;JOURNAL".into();
+    request.queue.format = "another;JOURNAL".into();
+    assert!(prepare(&backend, request).is_err());
+}
