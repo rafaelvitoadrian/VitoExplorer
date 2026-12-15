@@ -37,7 +37,6 @@ pub enum Job {
     Import(Queue, Format, Option<Vec<std::path::PathBuf>>),
     ReadViews(String),
     WriteViews(String, Library),
-    NewWindow,
     LoadProject,
     SaveProject(Vec<String>),
 }
@@ -314,12 +313,6 @@ fn process(
             Update::Notice(format!("Saved {}", file.display()))
         }
         Job::Acl(q) => Update::Acl(b.permissions(&q)?),
-        Job::NewWindow => {
-            std::env::current_exe()
-                .and_then(|path| std::process::Command::new(path).spawn())
-                .map_err(|_| Error::Refused("Could not open window"))?;
-            Update::Notice("Opened new window".into())
-        }
         Job::ReadViews(host) => {
             let path = view_path(&host)?;
             let db: Library = if path.exists() {

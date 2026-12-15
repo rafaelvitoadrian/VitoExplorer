@@ -1,4 +1,4 @@
-//! Read-only preview for self-contained MS-NBFX binary XML records.
+//! Bounded read-only preview for MS-NBFX and WCF binary envelopes.
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -8,6 +8,7 @@ type Decode<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Truncated or invalid binary XML";
 const UNSUPPORTED: &str = "Unsupported WCF record (dictionary, array, framing or typed value)";
 struct Input<'a>(&'a [u8]);
+const LIMIT: usize = 65_536;
 impl<'a> Input<'a> {
     fn take(&mut self, len: usize) -> Decode<&'a [u8]> {
         let (data, rest) = self.0.split_at_checked(len).ok_or(INVALID)?;
@@ -20,16 +21,37 @@ impl<'a> Input<'a> {
     fn integer<const N: usize>(&mut self) -> Decode<[u8; N]> {
         self.take(N)?.try_into().map_err(|_| INVALID)
     }
-    fn name_or_text(&mut self) -> Decode<&'a str> {
+    fn varint(&mut self) -> Decode<usize> {
         let mut length = 0usize;
         for shift in (0..=28).step_by(7) {
             let byte = self.byte()?;
+            if shift == 28 && byte > 7 {
+                return Err(INVALID);
+            }
             length |= usize::from(byte & 0x7f) << shift;
             if byte < 128 {
-                return self.utf8(length);
+                return Ok(length);
             }
         }
         Err(INVALID)
+    }
+    fn name_or_text(&mut self) -> Decode<&'a str> {
+        let size = self.varint()?;
+        self.utf8(size)
+    }
+    fn dictionary(&mut self, session: &[&'a str]) -> Decode<&'a str> {
+        let key = self.varint()?;
+        if key % 2 == 0 {
+            crate::wcf_dictionary::STRINGS
+                .get(key / 2)
+                .copied()
+                .ok_or("Unknown WCF static dictionary key")
+        } else {
+            session
+                .get(key / 2)
+                .copied()
+                .ok_or("WCF session dictionary record unavailable")
+        }
     }
     fn utf8(&mut self, len: usize) -> Decode<&'a str> {
         let text = std::str::from_utf8(self.take(len)?).map_err(|_| INVALID)?;
@@ -42,16 +64,20 @@ impl<'a> Input<'a> {
         Ok(text)
     }
     fn name(&mut self) -> Decode<&'a str> {
-        let name = self.name_or_text()?;
-        let mut chars = name.chars();
-        if !chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
-            || !chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        {
-            return Err(INVALID);
-        }
-        Ok(name)
+        validate_name(self.name_or_text()?)
     }
-    fn text(&mut self, tag: u8) -> Decode<String> {
+}
+fn validate_name(name: &str) -> Decode<&str> {
+    let mut chars = name.chars();
+    if !chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        || !chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(INVALID);
+    }
+    Ok(name)
+}
+impl<'a> Input<'a> {
+    fn text(&mut self, tag: u8, session: &[&'a str]) -> Decode<String> {
         Ok(match tag & !1 {
             0x80 => "0".into(),
             0x82 => "1".into(),
@@ -74,6 +100,7 @@ impl<'a> Input<'a> {
                 self.utf8(n)?.into()
             }
             0xa8 => String::new(),
+            0xaa => self.dictionary(session)?.into(),
             0xb2 => u64::from_le_bytes(self.integer()?).to_string(),
             0xb4 => match self.byte()? {
                 0 => "false".into(),
@@ -85,16 +112,86 @@ impl<'a> Input<'a> {
     }
 }
 pub fn preview(bytes: &[u8]) -> Decode<String> {
-    if bytes.len() > 65_536 {
+    if bytes.len() > LIMIT {
         return Err("Binary XML preview is limited to 64 KiB");
     }
+    if matches!(bytes.first(), Some(0 | 5 | 6)) {
+        let (envelope, session) = envelope(bytes)?;
+        return if session {
+            decode_session(&envelope)
+        } else {
+            decode(&envelope, &[])
+        };
+    }
+    decode(bytes, &[]).or_else(|error| {
+        if bytes.first().is_some_and(|tag| matches!(*tag, 0x40..=0x77)) {
+            Err(error)
+        } else {
+            decode_session(bytes).map_err(|_| error)
+        }
+    })
+}
+fn decode_session(bytes: &[u8]) -> Decode<String> {
+    let mut input = Input(bytes);
+    let size = input.varint()?;
+    let mut table = Input(input.take(size)?);
+    let mut session = Vec::new();
+    while !table.0.is_empty() {
+        if session.len() >= 4096 {
+            return Err("WCF session dictionary exceeds preview limit");
+        }
+        session.push(table.name_or_text()?);
+    }
+    decode(input.0, &session)
+}
+fn envelope(bytes: &[u8]) -> Decode<(Vec<u8>, bool)> {
+    let mut input = Input(bytes);
+    let mut session = false;
+    if bytes.first() == Some(&0) {
+        if input.take(4)? != [0, 1, 0, 1] || !matches!(input.byte()?, 1..=4) || input.byte()? != 2 {
+            return Err(UNSUPPORTED);
+        }
+        input.name_or_text()?;
+        if input.byte()? != 3 {
+            return Err(UNSUPPORTED);
+        }
+        session = match input.byte()? {
+            7 => false,
+            8 => true,
+            _ => return Err(UNSUPPORTED),
+        };
+        if input.byte()? != 12 {
+            return Err(UNSUPPORTED);
+        }
+    }
+    let tag = input.byte()?;
+    let mut data = Vec::new();
+    loop {
+        let size = input.varint()?;
+        if tag == 5 && size == 0 {
+            break;
+        }
+        if !matches!(tag, 5 | 6) || data.len() + size > LIMIT {
+            return Err(INVALID);
+        }
+        data.extend_from_slice(input.take(size)?);
+        if tag == 6 {
+            break;
+        }
+    }
+    if !matches!(input.0, [] | [7]) {
+        return Err("WCF preview accepts one complete envelope");
+    }
+    Ok((data, session))
+}
+fn decode<'a>(bytes: &'a [u8], session: &[&'a str]) -> Decode<String> {
     let mut input = Input(bytes);
     let mut stack: Vec<String> = Vec::new();
     let mut writer = Writer::new(Vec::new());
     let mut root = false;
     while !input.0.is_empty() {
         match input.byte()? {
-            tag @ (0x40 | 0x41 | 0x5e..=0x77) => {
+            tag @ 0x40..=0x77 => {
                 if stack.len() == 64 || stack.is_empty() && root {
                     return Err(INVALID);
                 }
@@ -102,6 +199,17 @@ pub fn preview(bytes: &[u8]) -> Decode<String> {
                 let name = match tag {
                     0x40 => input.name()?.to_owned(),
                     0x41 => format!("{}:{}", input.name()?, input.name()?),
+                    0x42 => validate_name(input.dictionary(session)?)?.into(),
+                    0x43 => format!(
+                        "{}:{}",
+                        input.name()?,
+                        validate_name(input.dictionary(session)?)?
+                    ),
+                    0x44..=0x5d => format!(
+                        "{}:{}",
+                        char::from(b'a' + tag - 0x44),
+                        validate_name(input.dictionary(session)?)?
+                    ),
                     _ => format!("{}:{}", char::from(b'a' + tag - 0x5e), input.name()?),
                 };
                 let mut element = BytesStart::new(name.as_str());
@@ -113,17 +221,33 @@ pub fn preview(bytes: &[u8]) -> Decode<String> {
                             format!("xmlns:{}", input.name()?),
                             input.name_or_text()?.to_owned(),
                         ),
-                        4 | 5 | 0x26..=0x3f => {
+                        10 => ("xmlns".into(), input.dictionary(session)?.into()),
+                        11 => (
+                            format!("xmlns:{}", input.name()?),
+                            input.dictionary(session)?.into(),
+                        ),
+                        4..=7 | 0x0c..=0x3f => {
                             let attr = match tag {
                                 4 => input.name()?.to_owned(),
                                 5 => format!("{}:{}", input.name()?, input.name()?),
+                                6 => validate_name(input.dictionary(session)?)?.into(),
+                                7 => format!(
+                                    "{}:{}",
+                                    input.name()?,
+                                    validate_name(input.dictionary(session)?)?
+                                ),
+                                0x0c..=0x25 => format!(
+                                    "{}:{}",
+                                    char::from(b'a' + tag - 0x0c),
+                                    validate_name(input.dictionary(session)?)?
+                                ),
                                 _ => format!("{}:{}", char::from(b'a' + tag - 0x26), input.name()?),
                             };
                             let kind = input.byte()?;
                             if kind % 2 != 0 {
                                 return Err(INVALID);
                             }
-                            (attr, input.text(kind)?)
+                            (attr, input.text(kind, session)?)
                         }
                         _ => return Err(UNSUPPORTED),
                     };
@@ -141,7 +265,7 @@ pub fn preview(bytes: &[u8]) -> Decode<String> {
                     .map_err(|_| INVALID)?;
             }
             tag @ 0x80..=0xbd if !stack.is_empty() => {
-                let value = input.text(tag)?;
+                let value = input.text(tag, session)?;
                 writer
                     .write_event(Event::Text(BytesText::new(&value)))
                     .map_err(|_| INVALID)?;
@@ -166,10 +290,26 @@ pub fn preview(bytes: &[u8]) -> Decode<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn resolves_static_and_session_dictionary_and_wcf_framing() {
+        let raw = [0x42, 0x02, 0x0a, 0x04, 0x42, 0x0e, 0x99, 1, b'x', 1];
+        let expected =
+            "<Envelope xmlns=\"http://www.w3.org/2003/05/soap-envelope\"><Body>x</Body></Envelope>";
+        assert_eq!(super::preview(&raw).unwrap(), expected);
+        let mut frame = vec![0, 1, 0, 1, 4, 2, 1, b'v', 3, 7, 12, 6, raw.len() as u8];
+        frame.extend(raw);
+        frame.push(7);
+        assert_eq!(super::preview(&frame).unwrap(), expected);
+        let dynamic = [
+            0, 1, 0, 1, 4, 2, 1, b'v', 3, 8, 12, 5, 6, 2, 1, b'X', 0x42, 1, 1, 0, 7,
+        ];
+        assert_eq!(super::preview(&dynamic).unwrap(), "<X></X>");
+        assert!(super::preview(&dynamic[..dynamic.len() - 2]).is_err());
+    }
+    #[test]
     fn reads_text_and_escapes_xml_without_executing_types() {
         let fixture = b"\x40\x01x\x04\x01a\x98\x01&\x99\x01<";
         assert_eq!(super::preview(fixture).unwrap(), "<x a=\"&amp;\">&lt;</x>");
         assert!(super::preview(&fixture[..fixture.len() - 1]).is_err());
-        assert!(super::preview(&[0x42, 0x00, 0x01]).is_err());
+        assert!(super::preview(&[0x42, 0x01, 0x01]).is_err());
     }
 }

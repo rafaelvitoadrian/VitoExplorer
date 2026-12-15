@@ -152,6 +152,9 @@ fn docked_table_and_body_render_at_minimum_size() {
         ..Default::default()
     })));
     let mut app = App {
+        new_window: false,
+        bounds: None,
+        released: None,
         dock: layout(1, true),
         show_servers: true,
         show_body: true,

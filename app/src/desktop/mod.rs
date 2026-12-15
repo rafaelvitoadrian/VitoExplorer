@@ -3,6 +3,7 @@ mod dialogs;
 mod look;
 mod messages;
 mod shell;
+mod windows;
 mod worker;
 use look::*;
 use msmq_core::compression::Compression;
@@ -90,16 +91,7 @@ pub fn run() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             theme(&cc.egui_ctx);
-            Ok(Box::new(App {
-                show_servers: true,
-                show_body: true,
-                connect: false,
-                dock: layout(1, true),
-                sessions: vec![Session::new(&cc.egui_ctx, ".".into(), !smoke)],
-                host: String::new(),
-                active: 0,
-                smoke,
-            }))
+            Ok(Box::new(windows::Desktop::new(&cc.egui_ctx, smoke)))
         }),
     )
 }
@@ -109,6 +101,9 @@ enum Pane {
     Inspector,
 }
 struct App {
+    new_window: bool,
+    bounds: Option<egui::Rect>,
+    released: Option<windows::Released>,
     show_servers: bool,
     show_body: bool,
     connect: bool,
@@ -165,6 +160,7 @@ enum Dialog {
     Confirm(Box<Plan>),
 }
 struct Transfer {
+    viewport: egui::ViewportId,
     source: Queue,
     rows: Vec<Header>,
     cut: bool,
@@ -175,6 +171,7 @@ struct SelectionOrder {
     rows: Vec<usize>,
 }
 struct Session {
+    drop_zones: Vec<(egui::Rect, Queue)>,
     other_destinations: Vec<Queue>,
     project: Option<Vec<String>>,
     remote_modes: BTreeMap<String, bool>,
@@ -231,6 +228,7 @@ impl Session {
     fn new(ctx: &egui::Context, host: String, connect: bool) -> Self {
         let mut s = Self {
             order: Default::default(),
+            drop_zones: Vec::new(),
             other_destinations: Vec::new(),
             project: None,
             remote_modes: BTreeMap::new(),
@@ -510,6 +508,7 @@ impl Session {
             && let Some(source) = self.queue.clone()
         {
             self.clipboard = Some(Transfer {
+                viewport: egui::ViewportId::ROOT,
                 source,
                 rows: self.selection(),
                 cut,

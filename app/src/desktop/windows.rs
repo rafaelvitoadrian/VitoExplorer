@@ -1,0 +1,223 @@
+use super::*;
+use ::windows::Win32::{
+    Foundation::{POINT, RECT},
+    Graphics::Gdi::ClientToScreen,
+    UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetClientRect, GetCursorPos, GetWindowThreadProcessId,
+        WindowFromPoint,
+    },
+};
+use egui::{Pos2, Rect, ViewportClass, ViewportId, pos2};
+
+pub(super) struct Desktop {
+    windows: Vec<(ViewportId, App)>,
+    serial: u64,
+    // Destination controls are frozen until the source's review or execution ends.
+    transfer: Option<(ViewportId, ViewportId)>,
+}
+impl Desktop {
+    pub(super) fn new(ctx: &egui::Context, smoke: bool) -> Self {
+        let mut windows = vec![(ViewportId::ROOT, App::new(ctx, smoke))];
+        if smoke {
+            windows.push((ViewportId::from_hash_of("smoke-child"), App::new(ctx, true)));
+        }
+        Self {
+            windows,
+            serial: 0,
+            transfer: None,
+        }
+    }
+}
+impl eframe::App for Desktop {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if let Some((source, _)) = self.transfer
+            && !self.windows.iter().any(|(id, app)| {
+                *id == source && {
+                    let s = &app.sessions[app.active];
+                    s.busy || s.dialog.is_some()
+                }
+            })
+        {
+            self.transfer = None;
+        }
+        let mut closed = Vec::new();
+        let mut launch = false;
+        let smoke = self.windows[0].1.smoke;
+        let mut smoke_child_drawn = false;
+        for (id, app) in &mut self.windows {
+            let locked = self.transfer.is_some_and(|(_, target)| target == *id);
+            let mut draw = |ctx: &egui::Context| {
+                if locked {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("Complete the message transfer in the source window.");
+                    });
+                } else if *id != ViewportId::ROOT
+                    && ctx.input(|input| input.viewport().close_requested())
+                {
+                    closed.push(*id);
+                } else {
+                    app.draw(ctx);
+                    launch |= std::mem::take(&mut app.new_window);
+                }
+            };
+            if *id == ViewportId::ROOT {
+                draw(ctx);
+            } else {
+                ctx.show_viewport_immediate(
+                    *id,
+                    egui::ViewportBuilder::default()
+                        .with_title("VitoExplorer VE")
+                        .with_inner_size([1100., 690.])
+                        .with_min_inner_size([920., 600.]),
+                    |ctx, class| {
+                        if class == ViewportClass::Immediate {
+                            draw(ctx);
+                            smoke_child_drawn = true;
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    },
+                );
+            }
+        }
+        if smoke {
+            assert!(
+                smoke_child_drawn,
+                "could not open the second native viewport"
+            );
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.windows.retain(|(id, _)| !closed.contains(id));
+        if launch && self.windows.len() < 8 {
+            self.serial += 1;
+            self.windows.push((
+                ViewportId::from_hash_of(("VitoExplorer", self.serial)),
+                App::new(ctx, false),
+            ));
+            ctx.request_repaint();
+        }
+        if self.transfer.is_none() {
+            self.route(ctx);
+        }
+    }
+}
+
+pub(super) struct Released {
+    pub transfer: std::sync::Arc<Transfer>,
+    pub copy: bool,
+    cursor: Pos2,
+    target: Rect,
+}
+
+fn same_bounds(a: Rect, b: Rect) -> bool {
+    (a.min - b.min).abs().max_elem() <= 2. && (a.max - b.max).abs().max_elem() <= 2.
+}
+
+pub(super) fn capture(ctx: &egui::Context, source: Option<Rect>) -> Option<Released> {
+    let source = source?;
+    if !ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary)) {
+        return None;
+    }
+    let payload = egui::DragAndDrop::payload::<Transfer>(ctx)?;
+    if payload.viewport != ctx.viewport_id() {
+        return None;
+    }
+    let mut cursor = POINT::default();
+    let mut origin = POINT::default();
+    let mut client = RECT::default();
+    // The mouse is captured by the source. WindowFromPoint resolves the actual
+    // visible window under it, including when multiple windows overlap.
+    unsafe {
+        GetCursorPos(&mut cursor).ok()?;
+        let hwnd = GetAncestor(WindowFromPoint(cursor), GA_ROOT);
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != std::process::id() {
+            return None;
+        }
+        GetClientRect(hwnd, &mut client).ok()?;
+        if !ClientToScreen(hwnd, &mut origin).as_bool() {
+            return None;
+        }
+    }
+    let min = pos2(origin.x as f32, origin.y as f32);
+    let target = Rect::from_min_size(min, egui::vec2(client.right as f32, client.bottom as f32));
+    let cursor = pos2(cursor.x as f32, cursor.y as f32);
+    if same_bounds(source, target) || !target.contains(cursor) {
+        return None;
+    }
+    egui::DragAndDrop::clear_payload(ctx);
+    Some(Released {
+        transfer: payload,
+        copy: ctx.input(|i| i.modifiers.ctrl),
+        cursor,
+        target,
+    })
+}
+
+impl Desktop {
+    fn route(&mut self, ctx: &egui::Context) {
+        let Some((source, release)) = self
+            .windows
+            .iter_mut()
+            .find_map(|(id, window)| window.released.take().map(|release| (*id, release)))
+        else {
+            return;
+        };
+        let mut targets = self.windows.iter().filter(|(id, app)| {
+            *id != source
+                && !app.connect
+                && app
+                    .bounds
+                    .is_some_and(|bounds| same_bounds(bounds, release.target))
+        });
+        let Some((target, window)) = targets.next() else {
+            return;
+        };
+        if targets.next().is_some() {
+            return;
+        }
+        let destination = &window.sessions[window.active];
+        if destination.busy || destination.read_only || destination.dialog.is_some() {
+            return;
+        }
+        let Some(queue) = destination
+            .drop_zones
+            .iter()
+            .find_map(|(rect, queue)| rect.contains(release.cursor).then_some(queue.clone()))
+        else {
+            return;
+        };
+        if queue.writable().is_err() {
+            return;
+        }
+        let target = *target;
+        let (_, window) = self
+            .windows
+            .iter_mut()
+            .find(|(id, _)| *id == source)
+            .unwrap();
+        let source_session = &mut window.sessions[window.active];
+        if source_session.busy
+            || source_session.dialog.is_some()
+            || !source_session.can_write()
+            || source_session.queue.as_ref() != Some(&release.transfer.source)
+        {
+            return;
+        }
+        source_session.dispatch(Job::Review(Request {
+            queue: release.transfer.source.clone(),
+            selection: release.transfer.rows.clone(),
+            action: if release.copy {
+                Action::Copy(queue)
+            } else {
+                Action::Move(queue)
+            },
+        }));
+        if source_session.busy {
+            self.transfer = Some((source, target));
+            ctx.send_viewport_cmd_to(source, egui::ViewportCommand::Focus);
+        }
+    }
+}

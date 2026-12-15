@@ -19,6 +19,8 @@ UninstallDisplayIcon={app}\VitoExplorer.exe
 [Files]
 Source: "..\target\x86_64-pc-windows-msvc\release\vito-explorer.exe"; DestDir: "{app}"; DestName: "VitoExplorer.exe"; Flags: ignoreversion
 
+Source: "..\licenses\dotnet-wcf-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+
 [Icons]
 Name: "{userprograms}\VitoExplorer VE"; Filename: "{app}\VitoExplorer.exe"
 

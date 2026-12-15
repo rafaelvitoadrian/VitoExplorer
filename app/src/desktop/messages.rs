@@ -3,7 +3,11 @@ use egui::{Key, vec2};
 impl Session {
     pub(super) fn table(&mut self, ui: &mut Ui) {
         let Some(q) = self.queue.clone() else { return };
+        let viewport = ui.ctx().viewport_id();
         self.shortcuts(ui);
+        if ui.is_enabled() && q.writable().is_ok() {
+            self.add_drop_zone(ui.ctx(), ui.max_rect(), q.clone());
+        }
         if ui.is_enabled() && self.can_write() && !self.busy && self.dialog.is_none() {
             let paths: Vec<_> = ui.input(|i| {
                 i.raw
@@ -245,6 +249,7 @@ impl Session {
                             }
                             if r.drag_started() && self.can_write() {
                                 r.dnd_set_drag_payload(Transfer {
+                                    viewport,
                                     source: q.clone(),
                                     rows: self.selection(),
                                     cut: false,

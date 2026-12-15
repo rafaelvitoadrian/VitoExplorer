@@ -2,6 +2,21 @@ use super::*;
 use egui::Key;
 
 impl App {
+    pub(super) fn new(ctx: &egui::Context, smoke: bool) -> Self {
+        Self {
+            show_servers: true,
+            show_body: true,
+            connect: false,
+            dock: layout(1, true),
+            sessions: vec![Session::new(ctx, ".".into(), !smoke)],
+            host: String::new(),
+            active: 0,
+            smoke,
+            new_window: false,
+            bounds: None,
+            released: None,
+        }
+    }
     fn menu(&mut self, ui: &mut Ui) {
         let hosts = self
             .sessions
@@ -13,7 +28,7 @@ impl App {
         let press = |k| ui.input(|i| i.key_pressed(k) && i.modifiers.ctrl);
         if ready && !ui.ctx().wants_keyboard_input() {
             if press(Key::N) {
-                s.dispatch(Job::NewWindow)
+                self.new_window = true
             } else if press(Key::T) {
                 s.open(None, None, true)
             } else if press(Key::W) {
@@ -47,7 +62,7 @@ impl App {
                         s.dispatch(Job::SaveProject(hosts));
                     }
                     if item(ui, "New Window", "Ctrl+N", true) {
-                        s.dispatch(Job::NewWindow)
+                        self.new_window = true
                     }
                     if item(ui, "New Tab", "Ctrl+T", true) {
                         s.open(None, None, true)
@@ -81,7 +96,7 @@ impl App {
                         s.open(None, None, true)
                     }
                     if item(ui, "New Window", "Ctrl+N", true) {
-                        s.dispatch(Job::NewWindow)
+                        self.new_window = true
                     }
                     if item(ui, "Close Tab", "Ctrl+W", true) {
                         s.close(s.tab)
@@ -255,7 +270,14 @@ impl App {
     }
     pub(super) fn draw(&mut self, ctx: &egui::Context) {
         ctx.request_repaint_after(Duration::from_secs(1));
+        let scale = ctx.pixels_per_point();
+        self.bounds = ctx.input(|i| {
+            i.viewport()
+                .inner_rect
+                .map(|rect| screen_pixels(rect, scale))
+        });
         for s in &mut self.sessions {
+            s.drop_zones.clear();
             s.poll()
         }
         if let Some(hosts) = self.sessions[self.active].project.take() {
@@ -325,14 +347,7 @@ impl App {
             s.modal(ctx)
         }
         self.connect_dialog(ctx);
-    }
-}
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.draw(ctx);
-        if self.smoke {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+        self.released = windows::capture(ctx, self.bounds);
     }
 }
 impl Session {
@@ -511,7 +526,11 @@ impl Session {
         }
     }
     pub(super) fn drop_target(&mut self, ui: &Ui, r: &egui::Response, q: Queue) {
+        if r.enabled() && q.writable().is_ok() {
+            self.add_drop_zone(ui.ctx(), r.interact_rect, q.clone());
+        }
         if let Some(payload) = r.dnd_release_payload::<Transfer>()
+            && payload.viewport == ui.ctx().viewport_id()
             && self.can_write()
             && self.queue.as_ref() == Some(&payload.source)
             && q.writable().is_ok()
@@ -525,6 +544,15 @@ impl Session {
                     Action::Move(q)
                 },
             }));
+        }
+    }
+    pub(super) fn add_drop_zone(&mut self, ctx: &egui::Context, rect: egui::Rect, q: Queue) {
+        let scale = ctx.pixels_per_point();
+        if let Some(client) = ctx.input(|input| input.viewport().inner_rect) {
+            self.drop_zones.push((
+                screen_pixels(rect.translate(client.min.to_vec2()), scale),
+                q,
+            ));
         }
     }
     pub(super) fn filtered_queues(&self) -> Vec<Entry> {
@@ -787,4 +815,8 @@ impl TabViewer for Session {
             Pane::Inspector => self.inspect(ui),
         });
     }
+}
+
+fn screen_pixels(rect: egui::Rect, scale: f32) -> egui::Rect {
+    egui::Rect::from_min_max(rect.min * scale, rect.max * scale)
 }
