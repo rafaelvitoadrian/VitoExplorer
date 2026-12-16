@@ -22,6 +22,26 @@ jobs:
           rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
           rustup default stable-x86_64-pc-windows-msvc
       - run: cargo fmt --all --check
+      - name: Build portable Windows x64 EXE
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'vito-explorer' | Select-Object -ExpandProperty version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw "Tag mismatch" }
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p vito-explorer
+          if ($LASTEXITCODE -ne 0) { throw "Portable build failed" }
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item 'target\x86_64-pc-windows-msvc\release\vito-explorer.exe' 'dist\VitoExplorer.exe'
+          if (@(Get-ChildItem dist -Force).Count -ne 1) { throw "Portable artifact must run by itself" }
+          $exe = (Resolve-Path 'dist\VitoExplorer.exe').Path
+          $runtimePresent = Test-Path "$env:SystemRoot\System32\mqrt.dll"
+          $probe = Start-Process $exe -ArgumentList '--check-msmq' -WorkingDirectory (Split-Path $exe) -Wait -PassThru
+          $expected = if ($runtimePresent) { 0 } else { 2 }
+          if ($probe.ExitCode -ne $expected) { throw "MSMQ runtime check returned $($probe.ExitCode), expected $expected" }
+          Write-Host "MSMQ present before feature enable: $runtimePresent. Probe exit code: $($probe.ExitCode)."
       - name: Enable MSMQ on the disposable runner
         shell: powershell
         run: |
@@ -33,33 +53,20 @@ jobs:
       - run: cargo test --locked -p msmq-sys --test live -- --ignored --test-threads=1 --nocapture
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-      - name: Build Windows x64
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p vito-explorer
-      - name: Package and smoke-test installed EXE
+      - name: Smoke-test the standalone EXE
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
-            Where-Object name -eq 'vito-explorer' | Select-Object -ExpandProperty version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw "Tag mismatch" }
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) {
-            choco install innosetup --yes --no-progress --version=6.4.3
-            if ($LASTEXITCODE -ne 0) { throw "Inno Setup missing" }
-          }
-          & $iscc "/DVersion=$version" installer\VitoExplorer.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          $exe = 'dist\VitoExplorer-VE-Setup-x64.exe'
-          $installed = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
-          if ($installed.ExitCode -ne 0) { throw "Setup failed" }
-          $appPath = "$env:LOCALAPPDATA\Programs\VitoExplorer VE\VitoExplorer.exe"
-          $app = Start-Process $appPath -ArgumentList '--smoke-test' -PassThru
-          if (!$app.WaitForExit(60000) -or $app.ExitCode -ne 0) { throw "Application smoke test failed" }
+          $exe = (Resolve-Path 'dist\VitoExplorer.exe').Path
+          $probe = Start-Process $exe -ArgumentList '--check-msmq' -WorkingDirectory (Split-Path $exe) -Wait -PassThru
+          if ($probe.ExitCode -ne 0) { throw "MSMQ runtime check failed: $($probe.ExitCode)" }
+          $app = Start-Process $exe -ArgumentList '--smoke-test' -WorkingDirectory (Split-Path $exe) -PassThru
+          if (!$app.WaitForExit(60000) -or $app.ExitCode -ne 0) { throw "Standalone application smoke test failed" }
           Get-FileHash $exe -Algorithm SHA256
       - uses: actions/upload-artifact@v4
         with:
-          name: VitoExplorer-VE-Setup-x64
-          path: dist/VitoExplorer-VE-Setup-x64.exe
+          name: VitoExplorer-Windows-x64
+          path: dist/VitoExplorer.exe
           if-no-files-found: error
           retention-days: 7
   release:
@@ -71,13 +78,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: VitoExplorer-VE-Setup-x64
+          name: VitoExplorer-Windows-x64
           path: dist
-      - name: Publish one installer
+      - name: Publish standalone EXE
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $exe = 'dist\VitoExplorer-VE-Setup-x64.exe'
+          $exe = 'dist\VitoExplorer.exe'
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
-          gh release create $env:GITHUB_REF_NAME $exe --repo $env:GITHUB_REPOSITORY --verify-tag --title "VitoExplorer VE $env:GITHUB_REF_NAME" --notes "Windows x64. Requires MSMQ. SHA-256 $hash"
+          gh release create $env:GITHUB_REF_NAME $exe --repo $env:GITHUB_REPOSITORY --verify-tag --title "VitoExplorer VE $env:GITHUB_REF_NAME" --notes "Portable Windows x64. Download and run VitoExplorer.exe directly. Requires the Windows MSMQ feature. SHA-256 $hash"

@@ -6,13 +6,14 @@ Aplikasi desktop Windows x64 untuk memeriksa dan mengelola Microsoft Message Que
 
 ![Tampilan VitoExplorer VE dengan data contoh](docs/msmq-preview.png)
 
-*Render egui menggunakan data simulasi. Saat terpasang, aplikasi membaca queue MSMQ milik pengguna.*
+*Render egui menggunakan data simulasi. Saat dijalankan, aplikasi membaca queue MSMQ milik pengguna.*
 
-## Instalasi
+## Menjalankan versi portabel
 
-1. Aktifkan **Microsoft Message Queue (MSMQ) Server** di Windows Features atau Server Manager. Pastikan layanan `MSMQ` berjalan. Queue publik membutuhkan integrasi Active Directory.
-2. Unduh **VitoExplorer-VE-Setup-x64.exe** dari [GitHub Releases](https://github.com/rafaelvitoadrian/VitoExplorer/releases). Cocokkan hasil `Get-FileHash .\VitoExplorer-VE-Setup-x64.exe -Algorithm SHA256` dengan SHA-256 pada catatan rilis.
-3. Jalankan installer, kemudian buka **VitoExplorer VE** dari Start. Aplikasi terpasang untuk pengguna saat ini dan menggunakan DirectX 12.
+1. Unduh **VitoExplorer.exe** dari [GitHub Releases](https://github.com/rafaelvitoadrian/VitoExplorer/releases/latest), lalu buka langsung dengan klik ganda.
+2. Gunakan Windows x64 dengan DirectX 12 dan fitur **Microsoft Message Queue (MSMQ) Server** aktif. Aktifkan MSMQ melalui Windows Features atau Server Manager jika perlu. Queue publik membutuhkan integrasi Active Directory.
+
+Jika ingin memeriksa unduhan, bandingkan hasil `Get-FileHash .\VitoExplorer.exe -Algorithm SHA256` dengan nilai di catatan rilis. Pengaturan yang disimpan memakai profil pengguna Windows melalui `%LOCALAPPDATA%\VitoExplorer`.
 
 ## Memeriksa pesan
 
@@ -52,7 +53,7 @@ Untuk **Bulk Paste**, pilih pesan atau salin dahulu dengan Ctrl+C lalu buka tuju
 | `msmq-core` | Validasi operasi, mock, arsip, filter dan pratinjau |
 | `app` | Panel dock, tabel virtual dan worker per koneksi |
 
-[GitHub Actions](.github/workflows/windows.yml) memakai Rust stable MSVC di Windows Server 2022. Runner mengaktifkan MSMQ untuk tes integrasi pada queue sementara dengan awalan `test_ve_`. Tag `vX.Y.Z` harus cocok dengan versi workspace. Setelah pemeriksaan dan uji peluncuran lulus, job rilis mengunggah satu installer EXE. GitHub menyediakan arsip kode sumber secara otomatis.
+[GitHub Actions](.github/workflows/windows.yml) memakai Rust stable MSVC di Windows Server 2022. Runner mengaktifkan MSMQ untuk tes integrasi pada queue sementara dengan awalan `test_ve_`. Tag `vX.Y.Z` harus cocok dengan versi workspace. Setelah pemeriksaan dan uji peluncuran lulus, job rilis mengunggah satu EXE portabel. GitHub menyediakan arsip kode sumber secara otomatis.
 
 ## Validasi deployment MSMQ
 

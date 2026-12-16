@@ -147,6 +147,9 @@ impl Session {
                     "Documentation",
                     "https://github.com/rafaelvitoadrian/VitoExplorer/blob/main/docs/FEATURES.md",
                 );
+                ui.collapsing(".NET WCF dictionary license", |ui| {
+                    ui.label(include_str!("../../../licenses/dotnet-wcf-MIT.txt"));
+                });
                 proceed = false;
             }
             Dialog::Detail => {
