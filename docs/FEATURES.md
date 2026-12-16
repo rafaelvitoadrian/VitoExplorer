@@ -2,7 +2,7 @@
 
 **VitoExplorer VE untuk Microsoft Message Queuing di Windows x64.** Tabel memuat persyaratan dan usulan. Rincian pengujian versi awal tersedia di [hasil verifikasi Windows](#hasil-verifikasi-windows). Catatan fase di bawah merekam kondisi pada saat masing-masing fase dikerjakan.
 
-Buka [hasil dan batas verifikasi v0.4.0](#rilis-v040) untuk versi terbaru.
+Buka [hasil verifikasi versi portabel v0.4.1](#rilis-v041) untuk versi terbaru.
 
 ## Cara membaca hasil riset
 
@@ -275,6 +275,16 @@ Installer publik berukuran 5.732.187 byte. SHA-256 unduhan cocok dengan log runn
 - **New Window** membuka jendela native dalam satu proses. Seret ke queue tujuan atau tabel pesan pada jendela VE lain. Ctrl memilih copy. Aplikasi memeriksa jendela yang berada di bawah pointer, mode baca saja, dan identitas sumber sebelum membuka konfirmasi.
 - WCF membaca dictionary statis MS-NBFS, dictionary sesi yang disertakan dalam capture, serta satu sized atau unsized envelope MS-NMF dengan encoding biner. Pratinjau membatasi input dan keluaran, serta melaporkan record yang belum didukung. Dictionary yang bergantung pada capture pesan sebelumnya, upgrade transport dan beberapa typed record masih di luar cakupan. Dictionary statis berasal dari .NET WCF dan didistribusikan dengan lisensi MIT. [Sumber dictionary](https://github.com/dotnet/wcf/blob/2c92580316c5152949f2d4fb2c50e13af56ae8b7/src/System.ServiceModel.Primitives/src/System/ServiceModel/ServiceModelStringsVersion1.cs)
 - Format arsip .mq milik Cogin belum memiliki sampel atau spesifikasi yang tersedia di workspace. Impor CSV teks dan body mentah tetap tersedia. Probe Active Directory dan MSMQ antarmesin belum dijalankan tanpa lingkungan domain dan host uji terpisah.
+
+## Rilis v0.4.1
+
+Rilis ini menyertakan satu EXE Windows x64 yang bisa langsung dibuka. Uji Windows meluncurkan dua jendela aplikasi dari folder yang hanya berisi EXE tersebut. Semua 52 tes lulus, termasuk 8 tes MSMQ. Runner sudah memiliki mqrt.dll, sehingga kondisi DLL absen belum diuji saat peluncuran. Pemeriksaan file memastikan executable menunda pemuatan mqrt.dll dan tidak mengimpor Visual C++ Redistributable secara dinamis. [Hasil CI](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49839399132)
+
+Ukuran EXE publik 13.410.304 byte. SHA-256 unduhan cocok dengan catatan rilis dan log runner. [Unduh VitoExplorer.exe](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v0.4.1/VitoExplorer.exe)
+
+```text
+191c79c21268081acab977dd9800290c8bc145e319b4d567551dfb63714d4470
+```
 
 ## Checklist fase
 
