@@ -407,3 +407,15 @@ Ketiga tes input egui yang ditambahkan pada `f8071bc` telah lulus di Windows. Ba
 [views]: <https://www.cogin.com/QueueExplorer/docs/professional/queue-views.php>
 [win]: <https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/System/MessageQueuing/index.html>
 [window]: <https://www.cogin.com/QueueExplorer/docs/introduction/queueexplorer-window.php>
+
+## v0.5.0 — private queues and Active Directory public queues
+
+| Area | Behavior | Verification |
+| --- | --- | --- |
+| Local private/public queue properties | Journal storage quota in KB is readable and writable. Older VE archives omit this optional field and retain the destination quota. | Private quota round-trip added to the Windows live suite. Public domain validation pending. |
+| Remote public queue | Creation uses the selected computer pathname. Directory resolution binds property, DACL and queue deletion operations to the public format name. Writes require a writable connection, a declared mode for existing queues, revalidation and native access rights. | Allow/deny planning covered by unit tests. Real domain lifecycle **BELUM TERVERIFIKASI**. |
+| Nontransactional move | Looks for the new message ID on the destination and checks body, extension, label, priority, delivery, body type, application-specific value and correlation before removing the source. Scan budget is 60 seconds, checked between pages. | Failure can leave a duplicate. Cross-host move **BELUM TERVERIFIKASI**. |
+| Columns and search | XPath, JSONPath and regex accept body, label or extension inputs. Missing payload and decompression failures are counted when searching. | Source selection tested. Search during concurrent consumption **BELUM TERVERIFIKASI**. |
+| Saved views | Copy and rename from Manage Views. Renaming updates queue associations. | Windows UI interaction **BELUM TERVERIFIKASI**. |
+
+Domain test on an isolated domain-integrated Windows machine with appropriate MSMQ rights. Set VE_MSMQ_TEST_PUBLIC_HOST to the target computer's MSMQ name and run `cargo test --locked -p msmq-sys --test deployment public_queue_lifecycle_on_domain_host -- --ignored --nocapture`. This creates uniquely named test_ve_ public queues in both transaction modes and cleans up by their returned format names. The standard GitHub-hosted runner exercises local private queues.

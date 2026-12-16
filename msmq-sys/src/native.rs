@@ -359,6 +359,7 @@ pub fn settings(format: &str) -> Result<Settings> {
             PROPID_Q_TRANSACTION,
             PROPID_Q_QUOTA,
             PROPID_Q_JOURNAL,
+            PROPID_Q_JOURNAL_QUOTA,
         ]
         .map(|id| (id, null())),
     );
@@ -368,6 +369,7 @@ pub fn settings(format: &str) -> Result<Settings> {
         label: f.text(PROPID_Q_LABEL)?,
         transactional: f.u8(PROPID_Q_TRANSACTION)? != 0,
         quota_kb: f.u32(PROPID_Q_QUOTA)?,
+        journal_quota_kb: Some(f.u32(PROPID_Q_JOURNAL_QUOTA)?),
         journal: f.u8(PROPID_Q_JOURNAL)? != 0,
     })
 }
@@ -376,11 +378,15 @@ pub fn configure(format: &str, s: &Settings) -> Result<()> {
         return Err(Error::Invalid("Label queue tidak valid"));
     }
     let mut label = utf16(&s.label);
-    let mut f = Props::new([
+    let mut values = vec![
         (PROPID_Q_LABEL, string(&mut label)),
         (PROPID_Q_QUOTA, number(s.quota_kb)),
         (PROPID_Q_JOURNAL, byte(s.journal.into())),
-    ]);
+    ];
+    if let Some(kb) = s.journal_quota_kb {
+        values.push((PROPID_Q_JOURNAL_QUOTA, number(kb)));
+    }
+    let mut f = Props::new(values);
     unsafe { MQSetQueueProperties(&wide(format)?, &mut f.queue())? }
     f.check()
 }

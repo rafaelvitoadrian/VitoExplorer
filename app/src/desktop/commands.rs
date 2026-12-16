@@ -147,10 +147,10 @@ impl Session {
         }
     }
     pub fn new_queue(&mut self, private: bool) {
-        if !self.read_only && self.host == "." {
+        if !self.read_only {
             self.dialog = Some(Dialog::Create {
                 label: String::new(),
-                private,
+                private: private && self.host == ".",
                 tx: false,
             })
         }
@@ -183,6 +183,7 @@ impl Session {
             ] {
                 let enabled = can
                     && (q.host == "."
+                        || q.directory_queue() && matches!(action, Action::DeleteQueue)
                         || matches!(action, Action::Purge)
                             && q.remote_transactional == Some(false));
                 if item(ui, name, key, enabled) {
@@ -194,16 +195,16 @@ impl Session {
                 }
             }
             ui.separator();
-            let local = q.host == "." && !q.format.contains(';');
-            if item(ui, "Properties…", "Alt+Enter", local) {
+            let administer = (q.host == "." && !q.format.contains(';')) || q.directory_queue();
+            if item(ui, "Properties…", "Alt+Enter", administer) {
                 self.focus_queue(&q);
                 self.dispatch(Job::Properties(q.clone()))
             }
-            if item(ui, "Permissions…", "", local) {
+            if item(ui, "Permissions…", "", administer) {
                 self.focus_queue(&q);
                 self.dispatch(Job::Acl(q.clone()))
             }
-            if item(ui, "Export Schema…", "", local) {
+            if item(ui, "Export Schema…", "", administer) {
                 self.dispatch(Job::Export(q.clone(), vec![], Format::Archive))
             }
             if item(ui, "Import Schema…", "", can) {

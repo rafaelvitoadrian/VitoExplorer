@@ -54,6 +54,7 @@ pub struct SearchResults {
     pub hits: Vec<(usize, Header)>,
     pub scanned: usize,
     pub matches: usize,
+    pub incomplete: usize,
     pub cancelled: bool,
 }
 pub enum Update {
@@ -176,28 +177,53 @@ impl Pages {
                 .map(|(_, expr)| msmq_core::column::Column::parse(expr))
                 .collect::<msmq_core::Result<Vec<_>>>()?;
             for h in &rows {
-                let msg = if h.size <= 65536 {
-                    Windows.read(&q, h).ok()
-                } else {
-                    None
-                };
-                let body = msg
-                    .as_ref()
-                    .and_then(|m| view.compression.decode(&m.body).ok());
-                values.push(
-                    queries
-                        .iter()
-                        .map(|c| {
-                            body.as_ref()
-                                .and_then(|data| c.extract(data))
-                                .unwrap_or_default()
-                        })
-                        .collect(),
-                );
+                values.push(column_values(&q, h, &view, &queries)?.0);
             }
         }
         Ok(Update::Rows(rows, index, values, transactional))
     }
+}
+fn column_values(
+    q: &Queue,
+    header: &Header,
+    view: &View,
+    columns: &[msmq_core::column::Column],
+) -> msmq_core::Result<(Vec<String>, bool)> {
+    use msmq_core::column::Source;
+    let body = columns.iter().any(|c| c.source == Source::Body);
+    let extension = columns.iter().any(|c| c.source == Source::Extension);
+    let mut incomplete = false;
+    let message = if body && header.size <= 65536 || extension && header.extension_size <= 65536 {
+        match Windows.read(q, header) {
+            Ok(message) => Some(message),
+            Err(mq::Error::Native(_, code)) if matches!(code as u32, 0xc00e0088 | 0xc00e001d) => {
+                None
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        None
+    };
+    let decoded = message
+        .as_ref()
+        .filter(|_| body && header.size <= 65536)
+        .and_then(|msg| view.compression.decode(&msg.body).ok());
+    let values = columns
+        .iter()
+        .map(|col| {
+            let data = match col.source {
+                Source::Body => decoded.as_deref().filter(|s| s.len() <= 65536),
+                Source::Extension => message
+                    .as_ref()
+                    .filter(|_| header.extension_size <= 65536)
+                    .map(|m| m.extension.as_slice()),
+                Source::Label => Some(header.label.as_bytes()),
+            };
+            incomplete |= data.is_none();
+            data.and_then(|v| col.extract(v)).unwrap_or_default()
+        })
+        .collect();
+    Ok((values, incomplete))
 }
 fn search(
     q: &Queue,
@@ -216,6 +242,7 @@ fn search(
         hits: vec![],
         scanned: 0,
         matches: 0,
+        incomplete: 0,
         cancelled: false,
     };
     'scan: loop {
@@ -228,16 +255,8 @@ fn search(
             if progress.cancelled() {
                 break 'scan;
             }
-            let values = if !columns.is_empty() && header.size <= 65536 {
-                let message = Windows.read(q, &header)?;
-                let body = view.compression.decode(&message.body)?;
-                columns
-                    .iter()
-                    .map(|column| column.extract(&body).unwrap_or_default())
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let (values, incomplete) = column_values(q, &header, view, &columns)?;
+            results.incomplete += usize::from(incomplete);
             if view.includes(&header, results.scanned, &values, query) {
                 results.matches += 1;
                 if results.hits.len() < 10_000 {
@@ -693,7 +712,7 @@ fn tree(host: String, read_only: bool, modes: &BTreeMap<String, bool>) -> Update
                         name
                     };
                     let direct = format!("DIRECT=OS:{name}");
-                    let format = if local {
+                    let format = if local || group == "Public" {
                         mq::format_name(&name).unwrap_or_else(|_| direct.clone())
                     } else {
                         direct.clone()

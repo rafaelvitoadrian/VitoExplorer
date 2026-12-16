@@ -1,7 +1,17 @@
 use super::*;
 use quick_xml::{Reader, events::Event};
 use serde_json_path::JsonPath;
-pub enum Column {
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub enum Source {
+    Body,
+    Label,
+    Extension,
+}
+pub struct Column {
+    pub source: Source,
+    expression: Expression,
+}
+enum Expression {
     Json(JsonPath),
     Pattern(regex::Regex),
     Xml(sxd_xpath::XPath),
@@ -12,22 +22,35 @@ impl Column {
         if query.is_empty() || query.len() > 512 {
             return Err(error);
         }
-        if let Some(expression) = query.strip_prefix("re:") {
+        let (source, query) = if let Some(q) = query.strip_prefix("label:") {
+            (Source::Label, q)
+        } else if let Some(q) = query.strip_prefix("extension:") {
+            (Source::Extension, q)
+        } else {
+            (Source::Body, query.strip_prefix("body:").unwrap_or(query))
+        };
+        if query.is_empty() {
+            return Err(error);
+        }
+        let expression = if let Some(expression) = query.strip_prefix("re:") {
             regex::RegexBuilder::new(expression)
                 .size_limit(1024 * 1024)
                 .build()
-                .map(Self::Pattern)
+                .map(Expression::Pattern)
                 .map_err(|_| error)
         } else if query.starts_with('$') {
-            JsonPath::parse(query).map(Self::Json).map_err(|_| error)
+            JsonPath::parse(query)
+                .map(Expression::Json)
+                .map_err(|_| error)
         } else {
             sxd_xpath::Factory::new()
                 .build(query)
                 .ok()
                 .flatten()
-                .map(Self::Xml)
+                .map(Expression::Xml)
                 .ok_or(error)
-        }
+        }?;
+        Ok(Self { source, expression })
     }
     pub fn extract(&self, body: &[u8]) -> Option<String> {
         if body.len() > 65536 {
@@ -36,8 +59,8 @@ impl Column {
         let input = std::str::from_utf8(body)
             .ok()?
             .trim_start_matches('\u{feff}');
-        let text = match self {
-            Self::Pattern(q) => {
+        let text = match &self.expression {
+            Expression::Pattern(q) => {
                 let captures = q.captures(input)?;
                 captures
                     .get(1)
@@ -45,14 +68,14 @@ impl Column {
                     .as_str()
                     .to_owned()
             }
-            Self::Json(q) => {
+            Expression::Json(q) => {
                 let value = serde_json::from_str(input).ok()?;
                 let v = q.query(&value).first()?;
                 v.as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| v.to_string())
             }
-            Self::Xml(q) => {
+            Expression::Xml(q) => {
                 let mut reader = Reader::from_str(input);
                 let mut depth = 0u32;
                 loop {
@@ -89,6 +112,21 @@ impl Column {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_prefixes_preserve_existing_expressions() {
+        assert!(matches!(
+            Column::parse("label:re:ID=(.*)").unwrap().source,
+            Source::Label
+        ));
+        assert!(matches!(
+            Column::parse("extension:$.id").unwrap().source,
+            Source::Extension
+        ));
+        for query in ["/Order", "body:/Order"] {
+            assert!(matches!(Column::parse(query).unwrap().source, Source::Body));
+        }
+        assert!(Column::parse("label:").is_err());
+    }
     #[test]
     fn paths_and_namespace() {
         assert_eq!(

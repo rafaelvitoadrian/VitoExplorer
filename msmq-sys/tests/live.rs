@@ -62,6 +62,10 @@ fn live_peek_unicode_large_purge_missing() {
     let _com = Apartment::enter().unwrap();
     let q = Fixture::new("body", false);
     q.check();
+    let mut props = settings(&q.format).unwrap();
+    props.journal_quota_kb = Some(2048);
+    configure(&q.format, &props).unwrap();
+    assert_eq!(settings(&q.format).unwrap(), props);
     let mut msg = Message {
         body: vec![42; 1024 * 1024],
         extension: vec![0, 1, 255],

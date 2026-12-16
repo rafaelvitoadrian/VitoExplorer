@@ -27,6 +27,8 @@ pub struct Settings {
     pub transactional: bool,
     pub quota_kb: u32,
     pub journal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_quota_kb: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

@@ -123,6 +123,11 @@ enum Dialog {
     SearchResults,
     About,
     RemoveView(String),
+    NameView {
+        original: String,
+        name: String,
+        rename: bool,
+    },
     Columns(View),
     Filters(View, String),
     SaveView(String),

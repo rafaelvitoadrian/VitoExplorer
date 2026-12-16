@@ -61,6 +61,15 @@ impl Queue {
             remote_transactional: None,
         })
     }
+    pub fn directory_queue(&self) -> bool {
+        self.format
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("PUBLIC="))
+            && !self.format.contains(';')
+            && self.name.split_once('\\').is_some_and(|(host, leaf)| {
+                host.eq_ignore_ascii_case(&self.host) && mq::path(host, leaf, false).is_ok()
+            })
+    }
     pub fn writable(&self) -> Result<()> {
         if self.read_only {
             return Err(Error::Refused("Koneksi read-only"));
@@ -68,7 +77,7 @@ impl Queue {
         if self.host != "." {
             let expected = format!("DIRECT=OS:{}", self.name);
             if self.remote_transactional.is_some()
-                && self.format.eq_ignore_ascii_case(&expected)
+                && (self.format.eq_ignore_ascii_case(&expected) || self.directory_queue())
                 && self
                     .name
                     .split_once('\\')
@@ -249,11 +258,14 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
     }
     if q.host != "." {
         match &request.action {
-            Action::DeleteQueue
-            | Action::Configure(_)
-            | Action::Permissions { .. }
-            | Action::Replace(_)
-            | Action::Subqueue(_) => {
+            Action::DeleteQueue | Action::Configure(_) | Action::Permissions { .. }
+                if !q.directory_queue() =>
+            {
+                return Err(Error::Refused(
+                    "Remote administration requires a public directory queue",
+                ));
+            }
+            Action::Replace(_) | Action::Subqueue(_) => {
                 return Err(Error::Refused("This operation requires a local queue"));
             }
             Action::Delete | Action::Purge if q.remote_transactional != Some(false) => {
@@ -544,6 +556,20 @@ impl Backend for Windows {
         tx.commit()
     }
     fn settings(&self, q: &Queue) -> mq::Result<Settings> {
+        if q.directory_queue() {
+            if !mq::format_name(&q.name)?.eq_ignore_ascii_case(&q.format) {
+                return Err(mq::Error::Invalid("Public queue identity changed"));
+            }
+            let settings = mq::settings(&q.format)?;
+            if q.remote_transactional
+                .is_some_and(|mode| mode != settings.transactional)
+            {
+                return Err(mq::Error::Invalid(
+                    "Declared transaction mode differs from MSMQ",
+                ));
+            }
+            return Ok(settings);
+        }
         if q.host != "."
             && let Some(transactional) = q.remote_transactional
         {
@@ -589,7 +615,8 @@ impl Backend for Windows {
     }
     fn verify_copy(&self, q: &Queue, id: [u8; 20], m: &Message) -> mq::Result<()> {
         let mut cursor = mq::Cursor::open(&q.format)?;
-        for _ in 0..256 {
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(60) {
             let rows = cursor.page(500)?;
             if let Some(h) = rows.iter().find(|h| h.key.id == id) {
                 let copy = self.read(q, h)?;
@@ -597,6 +624,10 @@ impl Backend for Windows {
                     && copy.extension == m.extension
                     && copy.header.label == m.header.label
                     && copy.header.correlation == m.header.correlation
+                    && copy.header.priority == m.header.priority
+                    && copy.header.delivery == m.header.delivery
+                    && copy.header.body_type == m.header.body_type
+                    && copy.header.app_specific == m.header.app_specific
                 {
                     return Ok(());
                 }

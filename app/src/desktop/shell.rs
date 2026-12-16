@@ -470,7 +470,8 @@ impl Session {
                         ui,
                         "New Queue…",
                         "Ctrl+Q",
-                        !self.read_only && matches!(group, "Private" | "Public"),
+                        !self.read_only
+                            && (group == "Public" || group == "Private" && self.host == "."),
                     ) {
                         self.new_queue(group == "Private")
                     }
@@ -643,7 +644,7 @@ impl Session {
                         self.open(Some(q), None, false)
                     }
                 } else if q.writable().is_ok()
-                    && (q.host == "." || !key(Key::Delete))
+                    && (q.host == "." || q.directory_queue() || !key(Key::Delete))
                     && !self.read_only
                     && (key(Key::Delete) || key(Key::G) && ui.input(|i| i.modifiers.ctrl))
                 {

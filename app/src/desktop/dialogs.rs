@@ -101,6 +101,12 @@ impl Session {
                             ""
                         }
                     ));
+                    if results.incomplete > 0 {
+                        ui.label(format!(
+                            "{} rows had unavailable custom-column data",
+                            results.incomplete
+                        ));
+                    }
                     let mut open = None;
                     ScrollArea::vertical()
                         .id_salt("search-results")
@@ -261,6 +267,9 @@ impl Session {
                 });
                 ui.separator();
                 ui.strong("Custom columns   ·   XPath / JSONPath / re:pattern");
+                ui.label(
+                    "Prefix the expression with body:, label:, or extension: to select its input.",
+                );
                 let mut del = None;
                 for (idx, (name, expr)) in v.custom.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
@@ -356,12 +365,34 @@ impl Session {
                             self.choose(&k);
                             close = true;
                         }
+                        for (button, rename) in [("Rename…", true), ("Copy…", false)] {
+                            if ui.button(button).clicked() {
+                                follow = Some(Dialog::NameView {
+                                    original: k.clone(),
+                                    name: k.clone(),
+                                    rename,
+                                });
+                                close = true;
+                            }
+                        }
                         if ui.button("Remove…").clicked() {
                             follow = Some(Dialog::RemoveView(k.clone()));
                             close = true;
                         }
                     });
                 }
+            }
+            Dialog::NameView { name, rename, .. } => {
+                ui.heading(if *rename {
+                    "Rename saved view"
+                } else {
+                    "Copy saved view"
+                });
+                ui.label("View name");
+                ui.text_edit_singleline(name);
+                proceed = !name.trim().is_empty()
+                    && name.trim().len() <= 80
+                    && !self.db.named.contains_key(name.trim());
             }
             Dialog::RemoveView(name) => {
                 ui.heading("Remove saved view?");
@@ -481,9 +512,14 @@ impl Session {
                 ui.heading("New Queue");
                 ui.label("Queue name");
                 ui.text_edit_singleline(label);
-                ui.checkbox(private, "Private (clear for public / AD)");
+                ui.label(format!("Computer   {}", self.host));
+                if self.host == "." {
+                    ui.checkbox(private, "Private (clear for public / AD)");
+                } else {
+                    ui.label("Public queue in Active Directory");
+                }
                 ui.checkbox(tx, "Transactional");
-                proceed = mq::path(".", label, *private).is_ok() && !self.read_only;
+                proceed = mq::path(&self.host, label, *private).is_ok() && !self.read_only;
                 caption = "Create";
             }
             Dialog::Compose {
@@ -517,6 +553,10 @@ impl Session {
                     ui.label("Storage quota");
                     ui.add(egui::DragValue::new(&mut s.quota_kb).suffix(" KB"));
                     ui.checkbox(&mut s.journal, "Journal");
+                    if let Some(kb) = &mut s.journal_quota_kb {
+                        ui.label("Journal storage quota");
+                        ui.add(egui::DragValue::new(kb).suffix(" KB"));
+                    }
                 });
                 proceed = self.can_write();
             }
@@ -629,6 +669,24 @@ impl Session {
                     self.dispatch(Job::WriteViews(self.host.clone(), db));
                 }
             }
+            Dialog::NameView {
+                original,
+                name,
+                rename,
+            } => {
+                let mut db = self.db.clone();
+                let name = name.trim().to_owned();
+                if let Some(view) = db.named.get(&original).cloned() {
+                    db.named.insert(name.clone(), view);
+                    if rename {
+                        db.named.remove(&original);
+                        for selected in db.chosen.values_mut().filter(|s| **s == original) {
+                            selected.clone_from(&name);
+                        }
+                    }
+                    self.dispatch(Job::WriteViews(self.host.clone(), db));
+                }
+            }
             Dialog::RemoveView(name) => {
                 let mut db = self.db.clone();
                 db.named.remove(&name);
@@ -718,7 +776,7 @@ impl Session {
                 self.dispatch(Job::Apply(*p))
             }
             Dialog::Props(s) => self.review(Action::Configure(s)),
-            Dialog::Create { label, private, tx } => match mq::path(".", &label, private) {
+            Dialog::Create { label, private, tx } => match mq::path(&self.host, &label, private) {
                 Ok(path) => self.dispatch(Job::Create(path, tx)),
                 Err(e) => self.status = e.to_string(),
             },

@@ -351,3 +351,28 @@ fn parent_move_requires_a_local_named_subqueue_and_write_access() {
     request.queue.format = "another;JOURNAL".into();
     assert!(prepare(&backend, request).is_err());
 }
+
+#[test]
+fn remote_public_administration_requires_directory_identity_and_write_mode() {
+    let (b, mut r) = setup();
+    r.action = Action::DeleteQueue;
+    r.queue.host = "node".into();
+    r.queue.name = r"node\test_public".into();
+    r.queue.format = "PUBLIC=00112233-4455-6677-8899-aabbccddeeff".into();
+    r.queue.remote_transactional = Some(true);
+    assert!(prepare(&b, r.clone()).is_ok());
+    r.queue.read_only = true;
+    assert!(prepare(&b, r.clone()).is_err());
+    r.queue.read_only = false;
+    r.queue.remote_transactional = None;
+    assert!(prepare(&b, r.clone()).is_err());
+    r.queue.remote_transactional = Some(true);
+    for name in [
+        r"other\test_public",
+        r"node\PRIVATE$\test_private",
+        r"node\test_public;JOURNAL",
+    ] {
+        r.queue.name = name.into();
+        assert!(prepare(&b, r.clone()).is_err());
+    }
+}
