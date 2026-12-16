@@ -302,7 +302,24 @@ fn live_direct_format_verifies_transaction_mode_on_local_manager() {
         queue.check();
         let name = queue.path.strip_prefix('.').unwrap();
         let direct = format!("DIRECT=OS:{machine}{name}");
-        let _active = Cursor::open(&direct).unwrap();
+        let mut active = Cursor::open(&direct).unwrap();
+        let tx = transactional.then(Transaction::begin).transpose().unwrap();
+        let message = Message {
+            body: "VE private direct 漢字".as_bytes().to_vec(),
+            ..Default::default()
+        };
+        let id = send(&direct, &message, tx.as_ref()).unwrap();
+        if let Some(tx) = tx {
+            tx.commit().unwrap();
+        }
+        let row = queue.rows(1).remove(0);
+        assert_eq!(active.page(1).unwrap()[0].key, row.key);
+        assert_eq!(row.key.id, id);
+        assert_eq!(peek(&direct, &row).unwrap().body, message.body);
+        if !transactional {
+            remove(&direct, row.key, None).unwrap();
+            queue.rows(0);
+        }
         assert_eq!(
             management_transactional(".", &direct).unwrap(),
             transactional

@@ -419,3 +419,9 @@ Ketiga tes input egui yang ditambahkan pada `f8071bc` telah lulus di Windows. Ba
 | Saved views | Copy and rename from Manage Views. Renaming updates queue associations. | Windows UI interaction **BELUM TERVERIFIKASI**. |
 
 Domain test on an isolated domain-integrated Windows machine with appropriate MSMQ rights. Set VE_MSMQ_TEST_PUBLIC_HOST to the target computer's MSMQ name and run `cargo test --locked -p msmq-sys --test deployment public_queue_lifecycle_on_domain_host -- --ignored --nocapture`. This creates uniquely named test_ve_ public queues in both transaction modes and cleans up by their returned format names. The standard GitHub-hosted runner exercises local private queues.
+
+## v0.5.1 — akses langsung dan pengujian operasi pesan
+
+- **Open Queue by Name** membuka tab setelah native peek handle berhasil dibuka. Nama disimpan selama koneksi aktif dan tetap ditampilkan bila enumerasi gagal. Public discovery memakai pathname DNS untuk host dengan FQDN.
+- Editor mengenali BOM UTF-8, UTF-16 LE dan UTF-16 BE. Saat kirim ulang, byte order dan BOM dipertahankan. Pembuatan pesan UTF-16 menulis BOM. Editor dibatasi 64 KiB setelah dekompresi.
+- Suite Windows menjalankan alur review dan execute melalui backend asli, termasuk penolakan konfirmasi kedaluwarsa, copy, move, purge dan pemeriksaan payload di kedua mode transaksi. Uji DIRECT=OS memakai komputer runner yang sama. Akses lintas mesin, perubahan ACL public dan kompatibilitas arsip Cogin tetap **BELUM TERVERIFIKASI**.

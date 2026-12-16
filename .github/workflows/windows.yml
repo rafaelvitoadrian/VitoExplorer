@@ -51,6 +51,7 @@ jobs:
           Start-Service MSMQ
           Get-Service MSMQ
       - run: cargo test --locked -p msmq-sys --test live -- --ignored --test-threads=1 --nocapture
+      - run: cargo test --locked -p msmq-core --test windows_queues -- --ignored --test-threads=1 --nocapture
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - name: Smoke-test the standalone EXE

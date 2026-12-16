@@ -75,6 +75,14 @@ impl Session {
                 proceed = mq::subqueue_name(name).is_ok();
                 caption = if *moving { "Review" } else { "Open" };
             }
+            Dialog::OpenNamed { name, private } => {
+                ui.heading("Open Queue by Name");
+                ui.label(format!("Computer   {}", self.host));
+                ui.text_edit_singleline(name);
+                ui.checkbox(private, "Private queue");
+                proceed = mq::path(&self.host, name, *private).is_ok();
+                caption = "Open";
+            }
             Dialog::Search(query) => {
                 ui.heading("Search Entire Queue");
                 ui.label("Search label, message ID, lookup ID and custom columns. Active column filters also apply.");
@@ -225,12 +233,12 @@ impl Session {
                 let allowed = self.can_write()
                     && self.selected.len() == 1
                     && self.selection()[0].key == h.key
-                    && p.editable;
+                    && p.edit_text.is_some();
                 if allowed {
                     caption = "Edit and resend…"
                 } else {
                     proceed = false;
-                    ui.label("Read-only. Editing requires a single selected UTF-8 message up to 64 KiB and write access.");
+                    ui.label("Read-only. Editing requires a single selected UTF-8 or BOM-marked UTF-16 message up to 64 KiB and write access.");
                 }
                 if ui.button("Save Body…").clicked()
                     && let Some(q) = self.queue.clone()
@@ -470,7 +478,12 @@ impl Session {
                 ui.label(format!("Total {} messages", count * *repetitions));
             }
             Dialog::Edit { label, body, keep } => {
-                ui.heading("Edit Message   ·   UTF-8");
+                ui.heading("Edit Message");
+                if let Some((encoding, _)) =
+                    self.preview.as_ref().and_then(|p| p.edit_text.as_ref())
+                {
+                    ui.label(format!("Original text encoding   {encoding:?}"));
+                }
                 ui.label(format!("Body compression   {:?}", self.grid.compression));
                 egui::ComboBox::from_label("Destination")
                     .width(300.)
@@ -612,6 +625,12 @@ impl Session {
             return;
         }
         match dialog {
+            Dialog::OpenNamed { name, private } => self.dispatch(Job::OpenNamed(
+                self.host.clone(),
+                name,
+                private,
+                self.remote_modes.clone(),
+            )),
             Dialog::Search(query) => {
                 if let Some(q) = self.queue.clone() {
                     self.searching = true;
@@ -712,22 +731,24 @@ impl Session {
             }
             Dialog::Detail => {
                 if let Some(p) = &self.preview
-                    && p.editable
+                    && let Some((_, text)) = &p.edit_text
                 {
                     self.destination = self.queue.clone();
                     self.dialog = Some(Dialog::Edit {
                         label: p.msg.header.label.clone(),
-                        body: p.views[1].1.clone(),
+                        body: text.clone(),
                         keep: true,
                     });
                 }
             }
             Dialog::Acl { before, after } => self.review(Action::Permissions { before, after }),
             Dialog::Edit { label, body, keep } => {
-                if let Some(p) = self.preview.take() {
+                if let Some(p) = self.preview.take()
+                    && let Some((encoding, _)) = p.edit_text
+                {
                     let mut msg = p.msg;
                     msg.header.label = label;
-                    msg.body = body.into_bytes();
+                    msg.body = encoding.encode(&body);
                     msg.header.size = msg.body.len() as u32;
                     if keep && let Some(queue) = self.destination.take() {
                         self.dispatch(Job::SubmitText(
@@ -788,8 +809,8 @@ impl Session {
                 encoding,
             } => {
                 let body = match encoding {
-                    1 => body.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-                    2 => body.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+                    1 => msmq_core::preview::TextEncoding::Utf16Le.encode(&body),
+                    2 => msmq_core::preview::TextEncoding::Utf16Be.encode(&body),
                     _ => body.into_bytes(),
                 };
                 self.submit_text(Action::Send(Message {

@@ -118,6 +118,10 @@ enum Dialog {
     Balance(Vec<Queue>),
     Folder(String, String),
     RemoteQueue(Queue, Option<bool>),
+    OpenNamed {
+        name: String,
+        private: bool,
+    },
     Subqueue(String, bool),
     Search(String),
     SearchResults,
@@ -180,6 +184,7 @@ struct Session {
     other_destinations: Vec<Queue>,
     project: Option<Vec<String>>,
     remote_modes: BTreeMap<String, bool>,
+    named_queues: Vec<(String, bool)>,
     search: Option<SearchResults>,
     search_preview: Option<Box<Preview>>,
     searching: bool,
@@ -237,6 +242,7 @@ impl Session {
             other_destinations: Vec::new(),
             project: None,
             remote_modes: BTreeMap::new(),
+            named_queues: vec![],
             search: None,
             search_preview: None,
             searching: false,
@@ -303,6 +309,7 @@ impl Session {
             self.host.clone(),
             self.read_only,
             self.remote_modes.clone(),
+            self.named_queues.clone(),
         ))
     }
     fn reset(&mut self) {
@@ -362,6 +369,24 @@ impl Session {
                         after: before.clone(),
                         before,
                     })
+                }
+                Ok(Update::Opened(entry, leaf, private)) => {
+                    let queue = entry.queue.clone();
+                    if !self
+                        .named_queues
+                        .iter()
+                        .any(|(n, p)| *p == private && n.eq_ignore_ascii_case(&leaf))
+                    {
+                        self.named_queues.push((leaf, private));
+                    }
+                    if !self
+                        .entries
+                        .iter()
+                        .any(|e| e.queue.format.eq_ignore_ascii_case(&queue.format))
+                    {
+                        self.entries.push(entry);
+                    }
+                    self.open(Some(queue), None, true);
                 }
                 Ok(Update::Tree(entries, errors)) => {
                     self.changed.clear();

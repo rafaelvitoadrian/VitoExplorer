@@ -205,7 +205,7 @@ fn binary_preview_cannot_enter_edit_mode() {
         extension: vec![],
     };
     let p = Preview::decode(m, Compression::GZip);
-    assert!(p.binary && !p.editable);
+    assert!(p.binary && p.edit_text.is_none());
     s.preview = Some(Box::new(p));
     let _ = ctx.run(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {

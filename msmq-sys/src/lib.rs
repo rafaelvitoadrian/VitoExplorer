@@ -92,6 +92,8 @@ pub fn path(host: &str, name: &str, private: bool) -> Result<String> {
             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
         || name.trim().is_empty()
         || name.contains(['\\', '/', ';', ':', '\0'])
+        || name.chars().any(char::is_control)
+        || name.eq_ignore_ascii_case("private$")
         || name.eq_ignore_ascii_case("system$")
     {
         return Err(Error::Invalid("Nama host atau queue tidak valid"));

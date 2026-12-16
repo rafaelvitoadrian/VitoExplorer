@@ -18,7 +18,8 @@ pub struct Entry {
     pub error: String,
 }
 pub enum Job {
-    Refresh(String, bool, BTreeMap<String, bool>),
+    Refresh(String, bool, BTreeMap<String, bool>, Vec<(String, bool)>),
+    OpenNamed(String, String, bool, BTreeMap<String, bool>),
     Page(Queue, usize, View),
     Search(Queue, View, String),
     SearchPreview(Queue, Header, Compression),
@@ -60,6 +61,7 @@ pub struct SearchResults {
 pub enum Update {
     Schema(Vec<SchemaRow>),
     Project(Vec<String>),
+    Opened(Entry, String, bool),
     Search(SearchResults),
     SearchPreview(Box<Preview>),
     Tree(Vec<Entry>, String),
@@ -602,7 +604,34 @@ fn process(
                 },
             )?))
         }
-        Job::Refresh(host, read_only, modes) => tree(host, read_only, &modes),
+        Job::Refresh(host, read_only, modes, named) => tree(host, read_only, &modes, &named),
+        Job::OpenNamed(host, leaf, private, modes) => {
+            let name = mq::path(&host, &leaf, private)?;
+            let format = resolve_format(&host, &name, private);
+            mq::Cursor::open(&format)?;
+            let group = if private { "Private" } else { "Public" };
+            let (stats, error) = match mq::stats(&host, &format) {
+                Ok(stats) => (Some(stats), String::new()),
+                Err(e) => (None, e.to_string()),
+            };
+            let queue = Queue {
+                host,
+                name,
+                remote_transactional: modes.get(&format).copied(),
+                format,
+                read_only,
+            };
+            Update::Opened(
+                Entry {
+                    group,
+                    queue,
+                    stats,
+                    error,
+                },
+                leaf,
+                private,
+            )
+        }
         Job::Search(q, view, query) => Update::Search(search(&q, &view, &query, progress)?),
         Job::SearchPreview(q, h, mode) => {
             Update::SearchPreview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
@@ -641,7 +670,20 @@ fn process(
         Job::Properties(q) => Update::Properties(b.settings(&q)?),
     })
 }
-fn tree(host: String, read_only: bool, modes: &BTreeMap<String, bool>) -> Update {
+fn resolve_format(host: &str, name: &str, private: bool) -> String {
+    if (host == "." || !private)
+        && let Ok(canonical) = mq::format_name(name)
+    {
+        return canonical;
+    }
+    format!("DIRECT=OS:{name}")
+}
+fn tree(
+    host: String,
+    read_only: bool,
+    modes: &BTreeMap<String, bool>,
+    named: &[(String, bool)],
+) -> Update {
     let local = host == ".";
     let machine = if local {
         std::env::var("COMPUTERNAME").unwrap_or_default()
@@ -700,43 +742,47 @@ fn tree(host: String, read_only: bool, modes: &BTreeMap<String, bool>) -> Update
         ("Private", mq::private_queues(&host)),
         ("Public", mq::public_queues(&machine)),
     ] {
-        match result {
-            Err(e) => errors.push(format!("{group}: {e}")),
-            Ok(mut paths) => {
-                paths.sort();
-                for name in paths {
-                    let name = if !local {
-                        name.split_once('\\')
-                            .map_or(name.clone(), |(_, suffix)| format!("{host}\\{suffix}"))
-                    } else {
-                        name
-                    };
-                    let direct = format!("DIRECT=OS:{name}");
-                    let format = if local || group == "Public" {
-                        mq::format_name(&name).unwrap_or_else(|_| direct.clone())
-                    } else {
-                        direct.clone()
-                    };
-                    add(group, name.clone(), format.clone());
-                    if local
-                        && !format.starts_with("DIRECT=")
-                        && let Ok(names) = mq::subqueues(&format)
-                    {
-                        for child in names
-                            .into_iter()
-                            .filter(|name| mq::subqueue_name(name).is_ok())
-                        {
-                            subqueues
-                                .push((format!("{name};{child}"), format!("{format};{child}")));
-                        }
-                    }
-                    add(
-                        "Journal",
-                        format!("{name};JOURNAL"),
-                        format!("{format};JOURNAL"),
-                    );
+        let private = group == "Private";
+        let mut paths = result.unwrap_or_else(|error| {
+            errors.push(format!("{group}: {error}"));
+            Vec::new()
+        });
+        for (leaf, _) in named.iter().filter(|(_, p)| *p == private) {
+            if !paths.iter().any(|path| {
+                path.rsplit('\\')
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(leaf))
+            }) && let Ok(path) = mq::path(&host, leaf, private)
+            {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        for name in paths {
+            let name = if !local {
+                name.split_once('\\')
+                    .map_or(name.clone(), |(_, suffix)| format!("{host}\\{suffix}"))
+            } else {
+                name
+            };
+            let format = resolve_format(&host, &name, private);
+            add(group, name.clone(), format.clone());
+            if local
+                && !format.starts_with("DIRECT=")
+                && let Ok(names) = mq::subqueues(&format)
+            {
+                for child in names
+                    .into_iter()
+                    .filter(|name| mq::subqueue_name(name).is_ok())
+                {
+                    subqueues.push((format!("{name};{child}"), format!("{format};{child}")));
                 }
             }
+            add(
+                "Journal",
+                format!("{name};JOURNAL"),
+                format!("{format};JOURNAL"),
+            );
         }
     }
     for (label, kind) in [

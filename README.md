@@ -19,7 +19,7 @@ Jika ingin memeriksa unduhan, bandingkan hasil `Get-FileHash .\VitoExplorer.exe 
 
 Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. Semua koneksi dimulai dalam mode **Read-only**. Tambah host lewat **File → Add Computer**. Informasi yang tersedia bergantung pada izin Windows dan konfigurasi MSMQ. Outgoing Queues hanya menampilkan ringkasan.
 
-- Klik queue untuk peek. Ctrl+klik atau klik tengah membuka tab baru. Ctrl+Tab berpindah tab, Ctrl+W menutupnya.
+- Gunakan **Queue → Open Queue by Name** untuk membuka private atau public queue yang diketahui namanya. Akses peek tetap mengikuti izin Windows. Klik queue untuk peek. Ctrl+klik atau klik tengah membuka tab baru. Ctrl+Tab berpindah tab, Ctrl+W menutupnya.
 - Atur **Limit** dari 10 sampai 10.000 baris per halaman. Statistik dan daftar pesan memiliki kontrol **Refresh** terpisah. Waktu ditampilkan dalam UTC.
 - Klik judul kolom untuk mengurutkan dan klik kanan untuk mengelompokkan. Isi filter di bawah judul, misalnya `order%paid` atau `>=1024` pada Body size. Ctrl+F membuka filter lanjutan. Filter dan urutan tabel berlaku pada halaman aktif. Gunakan **Search Queue** untuk memindai semua halaman dengan filter aktif.
 - Buka **View → Add/Remove Columns** untuk XPath, JSONPath atau regex seperti `re:order=([0-9]+)`. Simpan pengaturan dengan Ctrl+Shift+S. Nilai filter kolom tersimpan di profil Windows.
@@ -31,6 +31,7 @@ Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote,
 
 - **Message → Move to Subqueue** memindahkan pesan dari antrean utama lokal ke subqueue dan mempertahankan Message ID. Panel **Subqueues** menampilkan subqueue yang ditemukan oleh MSMQ. **Return to Parent Queue** mengembalikan pesan dengan Message ID yang sama. **Open Subqueue** juga bisa membuka subqueue berdasarkan nama.
 - **Load Balance** membagi seleksi secara bergilir ke queue lokal bertipe sama.
+- Untuk administrasi public queue remote, pilih komputer tujuan, gunakan **New Queue** atau klik kanan public queue untuk properti, izin dan hapus. Jalur ini memerlukan Active Directory dan belum diuji pada domain nyata.
 - Buka **File → New Window** untuk seret pesan ke queue pada jendela VitoExplorer lain. Tahan Ctrl untuk menyalin. Konfirmasi muncul pada jendela sumber.
 - Move antar-queue transactional lokal menggunakan satu transaksi MSMQ. Jika status commit tidak pasti, periksa kedua queue sebelum mencoba lagi.
 - Pada queue nontransactional, aplikasi memverifikasi salinan sebelum menghapus sumber. Gangguan di antara kedua langkah dapat menyisakan duplikat.

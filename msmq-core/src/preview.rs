@@ -1,8 +1,62 @@
 use super::Message;
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+impl TextEncoding {
+    fn decode(bytes: &[u8]) -> Option<(Self, String)> {
+        let (encoding, payload) = match bytes {
+            [0xff, 0xfe, rest @ ..] => (Self::Utf16Le, rest),
+            [0xfe, 0xff, rest @ ..] => (Self::Utf16Be, rest),
+            [0xef, 0xbb, 0xbf, rest @ ..] => (Self::Utf8Bom, rest),
+            _ => (Self::Utf8, bytes),
+        };
+        let text = match encoding {
+            Self::Utf8 | Self::Utf8Bom => std::str::from_utf8(payload).ok()?.to_owned(),
+            Self::Utf16Le | Self::Utf16Be => {
+                let (pairs, tail) = payload.as_chunks::<2>();
+                if !tail.is_empty() {
+                    return None;
+                }
+                let units: Vec<_> = pairs
+                    .iter()
+                    .map(|p| {
+                        if encoding == Self::Utf16Le {
+                            u16::from_le_bytes(*p)
+                        } else {
+                            u16::from_be_bytes(*p)
+                        }
+                    })
+                    .collect();
+                String::from_utf16(&units).ok()?
+            }
+        };
+        Some((encoding, text))
+    }
+    pub fn encode(self, text: &str) -> Vec<u8> {
+        match self {
+            Self::Utf8 => text.as_bytes().to_vec(),
+            Self::Utf8Bom => [b"\xef\xbb\xbf", text.as_bytes()].concat(),
+            Self::Utf16Le | Self::Utf16Be => std::iter::once(0xfeff)
+                .chain(text.encode_utf16())
+                .flat_map(|unit| {
+                    if self == Self::Utf16Le {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    }
+                })
+                .collect(),
+        }
+    }
+}
 pub struct Preview {
     pub msg: Message,
     pub binary: bool,
-    pub editable: bool,
+    pub edit_text: Option<(TextEncoding, String)>,
     pub warning: Option<String>,
     pub extension: Vec<(&'static str, String)>,
     pub views: Vec<(&'static str, String)>,
@@ -109,10 +163,11 @@ impl Preview {
             .map(|e| format!("{e}. Showing original bytes."));
         let decoded = result.as_deref().unwrap_or(&msg.body);
         let binary = crate::likely_nrbf(decoded) || crate::likely_nrbf(&msg.body);
-        let editable = warning.is_none()
-            && !binary
-            && decoded.len() <= 65536
-            && std::str::from_utf8(decoded).is_ok();
+        let edit_text = if warning.is_none() && !binary && decoded.len() <= 65536 {
+            TextEncoding::decode(decoded)
+        } else {
+            None
+        };
         if warning.is_none() && decoded.len() > 65536 {
             warning = Some("Body preview limited to 64 KiB.".into())
         }
@@ -161,7 +216,7 @@ impl Preview {
         Self {
             msg,
             binary,
-            editable,
+            edit_text,
             warning,
             views,
             extension,
@@ -185,6 +240,8 @@ mod tests {
             });
             assert!(p.views[5].1.contains("日本"));
             assert!(p.views[6].1.contains(if be { "fe, ff" } else { "ff, fe" }));
+            let (encoding, text) = p.edit_text.unwrap();
+            assert_eq!(encoding.encode(&text), body);
             assert_eq!(p.msg.body, body);
         }
     }

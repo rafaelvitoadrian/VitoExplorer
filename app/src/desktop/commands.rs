@@ -162,6 +162,12 @@ impl Session {
     }
     pub fn queue_menu(&mut self, ui: &mut Ui, q: Option<Queue>) {
         let can = q.as_ref().is_some_and(|v| v.writable().is_ok()) && !self.read_only;
+        if item(ui, "Open Queue by Name…", "", true) {
+            self.dialog = Some(Dialog::OpenNamed {
+                name: String::new(),
+                private: self.group.as_deref() != Some("Public"),
+            });
+        }
         if item(ui, "New Queue…", "Ctrl+Q", !self.read_only) {
             self.new_queue(self.group.as_deref() != Some("Public"))
         }

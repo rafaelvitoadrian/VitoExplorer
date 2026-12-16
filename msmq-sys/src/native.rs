@@ -298,7 +298,11 @@ impl Drop for Directory {
     }
 }
 pub fn public_queues(host: &str) -> Result<Vec<String>> {
-    let mut id = PROPID_Q_PATHNAME;
+    let mut id = if host.contains('.') {
+        PROPID_Q_PATHNAME_DNS
+    } else {
+        PROPID_Q_PATHNAME
+    };
     let columns = MQCOLUMNSET {
         cCol: 1,
         aCol: &mut id,
