@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod archive;
+pub mod backup;
 pub mod bulk;
 pub mod column;
 pub mod compression;
@@ -42,7 +43,7 @@ impl Queue {
                 .is_some_and(|(_, suffix)| matches!(suffix, "JOURNAL" | "DEADLETTER" | "DEADXACT"))
     }
     pub fn subqueue_parent(&self) -> Option<Queue> {
-        if self.host != "." || self.format.to_ascii_uppercase().starts_with("DIRECT=") {
+        if self.host != "." {
             return None;
         }
         let (format, suffix) = self.format.split_once(';')?;
@@ -70,6 +71,30 @@ impl Queue {
                 host.eq_ignore_ascii_case(&self.host) && mq::path(host, leaf, false).is_ok()
             })
     }
+    fn local_direct_private(&self) -> bool {
+        let Some(address) = self
+            .format
+            .get(10..)
+            .filter(|_| self.format[..10].eq_ignore_ascii_case("DIRECT=OS:"))
+        else {
+            return false;
+        };
+        let local = |host: &str| {
+            host == "."
+                || std::env::var("COMPUTERNAME").is_ok_and(|name| host.eq_ignore_ascii_case(&name))
+        };
+        let (Some((host, path)), Some((target, dest))) =
+            (self.name.split_once('\\'), address.split_once('\\'))
+        else {
+            return false;
+        };
+        local(host)
+            && local(target)
+            && path.eq_ignore_ascii_case(dest)
+            && path.split_once('\\').is_some_and(|(prefix, leaf)| {
+                prefix.eq_ignore_ascii_case("PRIVATE$") && mq::path(".", leaf, true).is_ok()
+            })
+    }
     pub fn writable(&self) -> Result<()> {
         if self.read_only {
             return Err(Error::Refused("Koneksi read-only"));
@@ -90,7 +115,10 @@ impl Queue {
                 "Declare the remote queue transaction mode before writing",
             ));
         }
-        if self.format.contains(';') || self.format.to_ascii_uppercase().starts_with("DIRECT=") {
+        if self.format.contains(';')
+            || self.format.to_ascii_uppercase().starts_with("DIRECT=")
+                && !self.local_direct_private()
+        {
             return Err(Error::Refused(
                 "Perubahan memerlukan queue aplikasi lokal dengan identitas terverifikasi",
             ));
@@ -101,6 +129,7 @@ impl Queue {
 #[derive(Clone, Debug)]
 pub enum Action {
     Restore(Vec<Message>),
+    RestoreBackup(backup::Backup),
     Subqueue(String),
     ReturnToParent,
     Replay(Queue),
@@ -171,6 +200,11 @@ impl Plan {
                 "Kirim ulang {n} pesan dari {}. Pesan asli tetap ada.",
                 origin.name
             ),
+            Action::RestoreBackup(file) => format!(
+                "Restore {} messages from {}",
+                file.count(),
+                file.path().display()
+            ),
             Action::Restore(items) => format!("Muat {} pesan dari file", items.len()),
             Action::Permissions { before, after } => {
                 format!("Ubah DACL\nSemula: {before}\nMenjadi: {after}")
@@ -201,6 +235,7 @@ impl Plan {
                 | Action::Replace(_)
                 | Action::Send(_)
                 | Action::Replay(_)
+                | Action::RestoreBackup(_)
                 | Action::Restore(_)
                 | Action::Bulk { .. }
         ) {
@@ -226,6 +261,9 @@ pub trait Backend {
     fn begin(&self) -> mq::Result<Self::Tx>;
     fn commit(&self, tx: Self::Tx) -> mq::Result<()>;
     fn settings(&self, q: &Queue) -> mq::Result<Settings>;
+    fn identity(&self, q: &Queue) -> mq::Result<String> {
+        Ok(q.format.to_ascii_uppercase())
+    }
     fn count(&self, q: &Queue) -> mq::Result<u32>;
     fn permissions(&self, q: &Queue) -> mq::Result<String>;
     fn set_permissions(&self, q: &Queue, s: &str) -> mq::Result<()>;
@@ -327,14 +365,27 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
             return Err(Error::Refused("DACL berubah"));
         }
         Action::Balance(destinations) => {
-            if q.host != "." || destinations.len() < 2 || destinations.len() > 32 {
-                return Err(Error::Refused("Choose 2–32 local destination queues"));
+            if !(2..=32).contains(&destinations.len()) {
+                return Err(Error::Refused("Choose 2–32 destination queues"));
             }
-            let mut formats = HashSet::from([q.format.to_ascii_lowercase()]);
+            let cross_host = q.host != "." || destinations.iter().any(|dest| dest.host != ".");
+            if cross_host && source.transactional {
+                return Err(Error::Refused(
+                    "Transactional balancing requires local queues",
+                ));
+            }
+            let identity = |q: &Queue| {
+                if cross_host {
+                    b.identity(q)
+                } else {
+                    Ok(q.format.to_ascii_uppercase())
+                }
+            };
+            let mut formats = HashSet::from([identity(q)?]);
             for dest in destinations {
                 dest.writable()?;
-                if dest.host != "." || !formats.insert(dest.format.to_ascii_lowercase()) {
-                    return Err(Error::Refused("Choose distinct local queues"));
+                if !formats.insert(identity(dest)?) {
+                    return Err(Error::Refused("Choose distinct destination queues"));
                 }
                 let settings = b.settings(dest)?;
                 if settings.transactional != source.transactional {
@@ -348,7 +399,11 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
         }
         Action::Move(dest) | Action::Copy(dest) => {
             dest.writable()?;
-            if q.format.eq_ignore_ascii_case(&dest.format) {
+            if q.format.eq_ignore_ascii_case(&dest.format)
+                || matches!(request.action, Action::Move(_))
+                    && (q.host != "." || dest.host != ".")
+                    && b.identity(q)? == b.identity(dest)?
+            {
                 return Err(Error::Refused("Pilih queue tujuan berbeda"));
             }
             let info = b.settings(dest)?;
@@ -468,7 +523,23 @@ pub fn execute_with_progress<B: Backend>(
         .unwrap_or(&current.source)
         .transactional;
     let tx = transactional.then(|| b.begin()).transpose()?;
-    if let Action::Restore(items) = &r.action {
+    if let Action::RestoreBackup(file) = &r.action {
+        let mut done = 0;
+        let result = file.restore(|msg| {
+            b.send(q, &msg, tx.as_ref())?;
+            done += 1;
+            Ok(())
+        });
+        if let Err(error) = result {
+            if tx.is_some() || done == 0 {
+                return Err(error);
+            }
+            return Err(Error::Partial {
+                done,
+                reason: error.to_string(),
+            });
+        }
+    } else if let Action::Restore(items) = &r.action {
         for (done, m) in items.iter().enumerate() {
             if let Err(e) = b.send(q, m, tx.as_ref()) {
                 if tx.is_some() {
@@ -548,6 +619,12 @@ impl Backend for Windows {
     }
     fn set_permissions(&self, q: &Queue, s: &str) -> mq::Result<()> {
         mq::change_permissions(&q.format, s)
+    }
+    fn identity(&self, q: &Queue) -> mq::Result<String> {
+        if q.host == "." || q.directory_queue() {
+            return Ok(q.format.to_ascii_uppercase());
+        }
+        mq::application_identity(&q.host, &q.format)
     }
     fn begin(&self) -> mq::Result<Self::Tx> {
         mq::Transaction::begin()

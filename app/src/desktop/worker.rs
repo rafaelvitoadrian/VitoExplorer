@@ -32,6 +32,10 @@ pub enum Job {
     Acl(Queue),
     Export(Queue, Vec<Header>, Format),
     ExportQueues(Vec<Entry>),
+    Backup(Queue),
+    Outgoing(Queue),
+    SetOutgoing(Queue, mq::OutgoingStatus, bool),
+    RestoreBackup(Queue),
     ExportSchema(Vec<Entry>),
     ReviewSchema(Vec<Entry>),
     ApplySchema(Vec<SchemaChange>),
@@ -62,6 +66,7 @@ pub enum Update {
     Schema(Vec<SchemaRow>),
     Project(Vec<String>),
     Opened(Entry, String, bool),
+    Outgoing(Queue, mq::OutgoingStatus),
     Search(SearchResults),
     SearchPreview(Box<Preview>),
     Tree(Vec<Entry>, String),
@@ -474,6 +479,66 @@ fn process(
             }
             Update::Changed(format!("Updated {total} queue definitions"))
         }
+        Job::Outgoing(q) => {
+            let status = mq::outgoing_status(&q.host, &q.format)?;
+            Update::Outgoing(q, status)
+        }
+        Job::SetOutgoing(q, expected, pause) => {
+            if read_only {
+                return Err(Error::Refused("Read-only connection"));
+            }
+            mq::set_outgoing_paused(&q.host, &q.format, &expected, pause)?;
+            Update::Changed(format!(
+                "Outgoing delivery {} for {}",
+                if pause { "paused" } else { "resumed" },
+                q.name
+            ))
+        }
+        Job::Backup(q) => {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("VE message backup", &["vebackup"])
+                .save_file()
+            else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            let mut cursor = mq::Cursor::open(&q.format)?;
+            let mut writer = msmq_core::backup::Writer::create(&path)?;
+            loop {
+                let rows = cursor.page(500)?;
+                for row in &rows {
+                    writer.append(&b.read(&q, row)?)?;
+                }
+                if rows.len() < 500 {
+                    break;
+                }
+            }
+            let count = writer.finish()?;
+            Update::Notice(format!(
+                "Backed up {count} messages by peek to {}",
+                path.display()
+            ))
+        }
+        Job::RestoreBackup(q) => {
+            if read_only {
+                return Err(Error::Refused("Read-only connection"));
+            }
+            q.writable()?;
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("VE message backup", &["vebackup"])
+                .pick_file()
+            else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            let backup = msmq_core::backup::Backup::inspect(&path)?;
+            Update::Review(Box::new(msmq_core::prepare(
+                &b,
+                Request {
+                    queue: q,
+                    selection: vec![],
+                    action: Action::RestoreBackup(backup),
+                },
+            )?))
+        }
         Job::ExportQueues(entries) => {
             let Some(path) = dialog(Format::Csv).save_file() else {
                 return Ok(Update::Notice("Cancelled".into()));
@@ -767,10 +832,7 @@ fn tree(
             };
             let format = resolve_format(&host, &name, private);
             add(group, name.clone(), format.clone());
-            if local
-                && !format.starts_with("DIRECT=")
-                && let Ok(names) = mq::subqueues(&format)
-            {
+            if local && let Ok(names) = mq::subqueues(&format) {
                 for child in names
                     .into_iter()
                     .filter(|name| mq::subqueue_name(name).is_ok())

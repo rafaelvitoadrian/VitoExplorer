@@ -425,3 +425,10 @@ Domain test on an isolated domain-integrated Windows machine with appropriate MS
 - **Open Queue by Name** membuka tab setelah native peek handle berhasil dibuka. Nama disimpan selama koneksi aktif dan tetap ditampilkan bila enumerasi gagal. Public discovery memakai pathname DNS untuk host dengan FQDN.
 - Editor mengenali BOM UTF-8, UTF-16 LE dan UTF-16 BE. Saat kirim ulang, byte order dan BOM dipertahankan. Pembuatan pesan UTF-16 menulis BOM. Editor dibatasi 64 KiB setelah dekompresi.
 - Suite Windows menjalankan alur review dan execute melalui backend asli, termasuk penolakan konfirmasi kedaluwarsa, copy, move, purge dan pemeriksaan payload di kedua mode transaksi. Uji DIRECT=OS memakai komputer runner yang sama. Akses lintas mesin, perubahan ACL public dan kompatibilitas arsip Cogin tetap **BELUM TERVERIFIKASI**.
+
+## v0.6.0 — operasi workgroup dan backup antrean
+
+- Menangani private queue lokal saat MSMQ mengembalikan format DIRECT=OS. Host dan pathname harus cocok sebelum menulis. Tes integrasi pada v0.5.1 menemukan penolakan operasi send di workgroup.
+- Menu Queue menyediakan Back Up All Messages dan Restore Message Backup. Format .vebackup menulis satu pesan per record. Restore memeriksa SHA-256 dan jumlah record sebelum mengirim. Windows mengunci file untuk pembacaan selama verifikasi dan restore. Backup memakai peek sehingga perubahan oleh produsen/konsumen selama pemindaian dapat memengaruhi isi.
+- Outgoing Queue Status menampilkan status, jumlah dan ukuran antrean. Pause/resume membutuhkan koneksi writable dan pemeriksaan ulang sebelum menjalankan MQMgmtAction. Pengiriman antarhost dan pause/resume pada outgoing queue nyata **BELUM TERVERIFIKASI**.
+- Load Balance mendukung tujuan remote untuk operasi nontransactional jika MSMQ dapat memverifikasi identitas queue. Pemindahan transactional tetap lokal. Preview WCF mendukung tambahan GUID, QName dan array numerik tertentu.

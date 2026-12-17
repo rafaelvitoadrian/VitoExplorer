@@ -222,6 +222,21 @@ pub fn stats(host: &str, format: &str) -> Result<(u32, u32)> {
 pub fn private_queues(host: &str) -> Result<Vec<String>> {
     machine_list(host, PROPID_MGMT_MSMQ_PRIVATEQ)
 }
+pub fn application_identity(host: &str, format: &str) -> Result<String> {
+    let id = PROPID_MGMT_QUEUE_FORMATNAME;
+    // Open for peek first so an inactive application queue appears in management.
+    let _active = Queue::open(format, MQ_PEEK_ACCESS)?;
+    let name = management(host, &format!("QUEUE={format}"), &[id])?
+        .text(id)?
+        .to_ascii_uppercase();
+    if (name.starts_with("PUBLIC=") || name.starts_with("PRIVATE=")) && !name.contains(';') {
+        Ok(name)
+    } else {
+        Err(Error::Invalid(
+            "MSMQ did not return a canonical application queue identity",
+        ))
+    }
+}
 pub fn management_transactional(host: &str, format: &str) -> Result<bool> {
     let id = PROPID_MGMT_QUEUE_XACT;
     let props = management(host, &format!("QUEUE={format}"), &[id])?;
@@ -238,6 +253,60 @@ pub fn journal_stats(host: &str, format: &str) -> Result<(u32, u32)> {
     ];
     let f = management(host, &format!("QUEUE={format}"), &ids)?;
     Ok((f.u32(ids[0])?, f.u32(ids[1])?))
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct OutgoingStatus {
+    pub state: String,
+    pub count: u32,
+    pub bytes: u32,
+}
+pub fn outgoing_status(host: &str, format: &str) -> Result<OutgoingStatus> {
+    let fields = management(
+        host,
+        &format!("QUEUE={format}"),
+        &[
+            PROPID_MGMT_QUEUE_LOCATION,
+            PROPID_MGMT_QUEUE_STATE,
+            PROPID_MGMT_QUEUE_MESSAGE_COUNT,
+            PROPID_MGMT_QUEUE_BYTES_IN_QUEUE,
+        ],
+    )?;
+    if !fields
+        .text(PROPID_MGMT_QUEUE_LOCATION)?
+        .eq_ignore_ascii_case("REMOTE")
+    {
+        return Err(Error::Invalid("Select an outgoing queue"));
+    }
+    Ok(OutgoingStatus {
+        state: fields.text(PROPID_MGMT_QUEUE_STATE)?,
+        count: fields.u32(PROPID_MGMT_QUEUE_MESSAGE_COUNT)?,
+        bytes: fields.u32(PROPID_MGMT_QUEUE_BYTES_IN_QUEUE)?,
+    })
+}
+pub fn set_outgoing_paused(
+    host: &str,
+    format: &str,
+    expected: &OutgoingStatus,
+    pause: bool,
+) -> Result<()> {
+    if &outgoing_status(host, format)? != expected {
+        return Err(Error::Invalid(
+            "Outgoing queue changed. Review its status again.",
+        ));
+    }
+    let machine = wide(host)?;
+    let computer = if host == "." {
+        PCWSTR::null()
+    } else {
+        PCWSTR(machine.as_ptr())
+    };
+    let action = if pause {
+        QUEUE_ACTION_PAUSE
+    } else {
+        QUEUE_ACTION_RESUME
+    };
+    unsafe { MQMgmtAction(computer, &wide(&format!("QUEUE={format}"))?, action)? }
+    Ok(())
 }
 pub fn outgoing_queues(host: &str) -> Result<Vec<String>> {
     // ACTIVEQUEUES contains format names of both local and outbound queues.

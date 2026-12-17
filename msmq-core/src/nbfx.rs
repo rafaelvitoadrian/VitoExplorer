@@ -110,6 +110,28 @@ impl<'a> Input<'a> {
             0x8e => i64::from_le_bytes(self.integer()?).to_string(),
             0x90 => float_text(f64::from(f32::from_le_bytes(self.integer()?))),
             0x92 => float_text(f64::from_le_bytes(self.integer()?)),
+            0xac | 0xb0 => {
+                let a = u32::from_le_bytes(self.integer()?);
+                let b = u16::from_le_bytes(self.integer()?);
+                let c = u16::from_le_bytes(self.integer()?);
+                let d = self.integer::<8>()?;
+                let prefix = if tag & !1 == 0xac { "urn:uuid:" } else { "" };
+                format!(
+                    "{prefix}{a:08x}-{b:04x}-{c:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                    d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+                )
+            }
+            0xbc => {
+                let prefix = self.byte()?;
+                if prefix >= 26 {
+                    return Err(INVALID);
+                }
+                format!(
+                    "{}:{}",
+                    char::from(b'a' + prefix),
+                    validate_name(self.dictionary(session)?)?
+                )
+            }
             0x98 => {
                 let n = usize::from(self.byte()?);
                 self.utf8(n)?.into()
@@ -232,7 +254,18 @@ fn decode<'a>(bytes: &'a [u8], session: &[&'a str]) -> Decode<String> {
     let mut writer = Writer::new(Vec::new());
     let mut root = false;
     while !input.0.is_empty() {
-        match input.byte()? {
+        let record = input.byte()?;
+        let array = record == 3;
+        let record = if array {
+            let element = input.byte()?;
+            if stack.is_empty() || !(0x40..=0x77).contains(&element) {
+                return Err(INVALID);
+            }
+            element
+        } else {
+            record
+        };
+        match record {
             tag @ 0x40..=0x77 => {
                 if stack.len() == 64 || stack.is_empty() && root {
                     return Err(INVALID);
@@ -295,6 +328,33 @@ fn decode<'a>(bytes: &'a [u8], session: &[&'a str]) -> Decode<String> {
                     };
                     element.push_attribute((attribute.as_str(), value.as_str()));
                 }
+                if array {
+                    if input.byte()? != 1 {
+                        return Err(INVALID);
+                    }
+                    let kind = input.byte()?;
+                    if !matches!(kind, 0x8b | 0x8d | 0x8f | 0x91 | 0x93 | 0xb1 | 0xb5) {
+                        return Err(UNSUPPORTED);
+                    }
+                    let count = input.varint()?;
+                    if count == 0 || count > LIMIT {
+                        return Err(INVALID);
+                    }
+                    for _ in 0..count {
+                        let value = input.text(kind, session)?;
+                        writer
+                            .write_event(Event::Start(element.borrow()))
+                            .and_then(|_| writer.write_event(Event::Text(BytesText::new(&value))))
+                            .and_then(|_| {
+                                writer.write_event(Event::End(BytesEnd::new(name.as_str())))
+                            })
+                            .map_err(|_| INVALID)?;
+                        if writer.get_ref().len() > 524_288 {
+                            return Err("Expanded XML exceeds preview limit");
+                        }
+                    }
+                    continue;
+                }
                 writer
                     .write_event(Event::Start(element))
                     .map_err(|_| INVALID)?;
@@ -346,6 +406,14 @@ mod tests {
         ];
         assert_eq!(super::preview(&dynamic).unwrap(), "<X></X>");
         assert!(super::preview(&dynamic[..dynamic.len() - 2]).is_err());
+    }
+    #[test]
+    fn typed_arrays_use_one_template_and_check_each_value() {
+        let bytes = [
+            0x40, 1, b'r', 3, 0x40, 1, b'n', 1, 0x8b, 2, 42, 0, 0xff, 0xff, 1,
+        ];
+        assert_eq!(super::preview(&bytes).unwrap(), "<r><n>42</n><n>-1</n></r>");
+        assert!(super::preview(&bytes[..12]).is_err());
     }
     #[test]
     fn reads_text_and_escapes_xml_without_executing_types() {

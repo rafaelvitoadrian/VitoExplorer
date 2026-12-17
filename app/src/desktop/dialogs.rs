@@ -29,9 +29,16 @@ impl Session {
                     "Distribute {} selected messages in the listed destination order.",
                     self.selected.len()
                 ));
-                for entry in &self.entries {
-                    let q = &entry.queue;
-                    if q.host != "." || q.writable().is_err() || self.queue.as_ref() == Some(q) {
+                for q in self
+                    .entries
+                    .iter()
+                    .map(|e| &e.queue)
+                    .chain(&self.other_destinations)
+                {
+                    if self.tx == Some(true) && q.host != "."
+                        || q.writable().is_err()
+                        || self.queue.as_ref() == Some(q)
+                    {
                         continue;
                     }
                     let mut checked = destinations.contains(q);
@@ -74,6 +81,26 @@ impl Session {
                 ui.label("Subqueue of the current local queue");
                 proceed = mq::subqueue_name(name).is_ok();
                 caption = if *moving { "Review" } else { "Open" };
+            }
+            Dialog::Outgoing(q, status) => {
+                ui.heading("Outgoing Queue");
+                ui.label(format!("Queue   {} on {}", q.name, q.host));
+                ui.label(format!(
+                    "State   {} · {} messages · {} bytes",
+                    status.state, status.count, status.bytes
+                ));
+                let paused = status.state.eq_ignore_ascii_case("ONHOLD");
+                caption = if paused {
+                    "Resume delivery"
+                } else {
+                    "Pause delivery"
+                };
+                ui.label(if paused {
+                    "Confirm to resume forwarding these messages."
+                } else {
+                    "Confirm to suspend forwarding from this outgoing queue."
+                });
+                proceed = !self.read_only;
             }
             Dialog::OpenNamed { name, private } => {
                 ui.heading("Open Queue by Name");
@@ -625,6 +652,10 @@ impl Session {
             return;
         }
         match dialog {
+            Dialog::Outgoing(q, status) => {
+                let pause = !status.state.eq_ignore_ascii_case("ONHOLD");
+                self.dispatch(Job::SetOutgoing(q, status, pause));
+            }
             Dialog::OpenNamed { name, private } => self.dispatch(Job::OpenNamed(
                 self.host.clone(),
                 name,

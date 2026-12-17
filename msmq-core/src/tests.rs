@@ -376,3 +376,19 @@ fn remote_public_administration_requires_directory_identity_and_write_mode() {
         assert!(prepare(&b, r.clone()).is_err());
     }
 }
+
+#[test]
+fn local_private_direct_names_require_matching_local_paths() {
+    let (_, mut r) = setup();
+    r.queue.name = r".\PRIVATE$\test_a".into();
+    r.queue.format = r"DIRECT=OS:.\private$\test_a".into();
+    assert!(r.queue.writable().is_ok());
+    for bad in [
+        r"DIRECT=OS:another\PRIVATE$\test_a",
+        r"DIRECT=OS:.\private$\test_b",
+        r"DIRECT=OS:.\PRIVATE$\test_a;JOURNAL",
+    ] {
+        r.queue.format = bad.into();
+        assert!(r.queue.writable().is_err());
+    }
+}

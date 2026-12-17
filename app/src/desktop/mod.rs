@@ -118,6 +118,7 @@ enum Dialog {
     Balance(Vec<Queue>),
     Folder(String, String),
     RemoteQueue(Queue, Option<bool>),
+    Outgoing(Queue, mq::OutgoingStatus),
     OpenNamed {
         name: String,
         private: bool,
@@ -370,6 +371,7 @@ impl Session {
                         before,
                     })
                 }
+                Ok(Update::Outgoing(q, status)) => self.dialog = Some(Dialog::Outgoing(q, status)),
                 Ok(Update::Opened(entry, leaf, private)) => {
                     let queue = entry.queue.clone();
                     if !self

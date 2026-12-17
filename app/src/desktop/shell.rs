@@ -508,6 +508,7 @@ impl Session {
                             e.stats.map_or(e.error.clone(), |s| grid::human(s.1))
                         ));
                     if group == "Outgoing" {
+                        r.context_menu(|ui| self.queue_menu(ui, Some(q.clone())));
                         if r.clicked() {
                             self.open(None, Some(group.into()), false);
                             self.queue_filter = q.name;
@@ -718,6 +719,10 @@ impl Session {
                         self.queue_mark = Some(i)
                     }
                     if e.group == "Outgoing" {
+                        if r.double_clicked() {
+                            self.dispatch(Job::Outgoing(q.clone()));
+                        }
+                        r.context_menu(|ui| self.queue_menu(ui, Some(q.clone())));
                         return;
                     }
                     if r.double_clicked() || r.middle_clicked() {

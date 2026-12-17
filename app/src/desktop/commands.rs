@@ -171,6 +171,12 @@ impl Session {
         if item(ui, "New Queue…", "Ctrl+Q", !self.read_only) {
             self.new_queue(self.group.as_deref() != Some("Public"))
         }
+        if let Some(q) = &q
+            && self.is_outgoing(q)
+            && item(ui, "Outgoing Queue Status…", "", true)
+        {
+            self.dispatch(Job::Outgoing(q.clone()));
+        }
         if let Some(q) = q
             && !self.is_outgoing(&q)
         {
@@ -201,6 +207,12 @@ impl Session {
                 }
             }
             ui.separator();
+            if item(ui, "Back Up All Messages…", "", true) {
+                self.dispatch(Job::Backup(q.clone()));
+            }
+            if item(ui, "Restore Message Backup…", "", can) {
+                self.dispatch(Job::RestoreBackup(q.clone()));
+            }
             let administer = (q.host == "." && !q.format.contains(';')) || q.directory_queue();
             if item(ui, "Properties…", "Alt+Enter", administer) {
                 self.focus_queue(&q);
@@ -257,7 +269,7 @@ impl Session {
             ui,
             "Load Balance…",
             "",
-            self.host == "." && self.can_write() && !self.selected.is_empty(),
+            self.can_write() && !self.selected.is_empty(),
         ) {
             self.dialog = Some(Dialog::Balance(vec![]));
         }
