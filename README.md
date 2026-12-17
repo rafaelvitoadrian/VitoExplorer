@@ -17,7 +17,7 @@ Jika ingin memeriksa unduhan, bandingkan hasil `Get-FileHash .\VitoExplorer.exe 
 
 ## Memeriksa pesan
 
-Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. Semua koneksi dimulai dalam mode **Read-only**. Tambah host lewat **File → Add Computer**. Informasi yang tersedia bergantung pada izin Windows dan konfigurasi MSMQ. Outgoing Queues hanya menampilkan ringkasan.
+Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. Semua koneksi dimulai dalam mode **Read-only**. Tambah host lewat **File → Add Computer**. Informasi yang tersedia bergantung pada izin Windows dan konfigurasi MSMQ. Klik kanan outgoing queue untuk melihat status pengiriman, jumlah dan ukuran pesan. Pada koneksi writable, dialog ini menyediakan pause dan resume.
 
 - Gunakan **Queue → Open Queue by Name** untuk membuka private atau public queue yang diketahui namanya. Akses peek tetap mengikuti izin Windows. Klik queue untuk peek. Ctrl+klik atau klik tengah membuka tab baru. Ctrl+Tab berpindah tab, Ctrl+W menutupnya.
 - Atur **Limit** dari 10 sampai 10.000 baris per halaman. Statistik dan daftar pesan memiliki kontrol **Refresh** terpisah. Waktu ditampilkan dalam UTC.
@@ -30,11 +30,12 @@ Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. S
 Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote, gunakan **Queue → Set Remote Transaction Mode** dan pilih jenis yang akan diverifikasi oleh MSMQ. Pilih kembali queue setelah daftar diperbarui. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
 
 - **Message → Move to Subqueue** memindahkan pesan dari antrean utama lokal ke subqueue dan mempertahankan Message ID. Panel **Subqueues** menampilkan subqueue yang ditemukan oleh MSMQ. **Return to Parent Queue** mengembalikan pesan dengan Message ID yang sama. **Open Subqueue** juga bisa membuka subqueue berdasarkan nama.
-- **Load Balance** membagi seleksi secara bergilir ke queue lokal bertipe sama.
+- **Load Balance** membagi seleksi secara bergilir ke queue bertipe sama. Untuk queue nontransactional, tujuan dapat berada di host lain jika MSMQ dapat memverifikasi identitasnya.
 - Untuk administrasi public queue remote, pilih komputer tujuan, gunakan **New Queue** atau klik kanan public queue untuk properti, izin dan hapus. Jalur ini memerlukan Active Directory dan belum diuji pada domain nyata.
 - Buka **File → New Window** untuk seret pesan ke queue pada jendela VitoExplorer lain. Tahan Ctrl untuk menyalin. Konfirmasi muncul pada jendela sumber.
 - Move antar-queue transactional lokal menggunakan satu transaksi MSMQ. Jika status commit tidak pasti, periksa kedua queue sebelum mencoba lagi.
 - Pada queue nontransactional, aplikasi memverifikasi salinan sebelum menghapus sumber. Gangguan di antara kedua langkah dapat menyisakan duplikat.
+- **Queue → Back Up All Messages** menyimpan semua pesan yang dapat di-peek ke satu file baru berakhiran `.vebackup`. **Restore Message Backup** memeriksa keutuhan file dan menampilkan jumlah pesan sebelum konfirmasi. Jika queue sedang aktif, isi backup dapat berubah selama pembacaan. Pada restore nontransactional, kegagalan setelah beberapa pengiriman dapat meninggalkan sebagian pesan di tujuan.
 - Pengiriman ulang membuat ID dan waktu kirim baru. Arsip VE dapat memuat data sensitif dalam bentuk terbaca. Simpan di lokasi yang terlindungi.
 - Purge dapat ikut menghapus pesan yang baru tiba setelah hitungan terakhir. Hentikan produsen dan konsumen sebelum operasi massal bila cakupan harus tetap.
 
