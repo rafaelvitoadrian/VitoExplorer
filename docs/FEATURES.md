@@ -451,3 +451,5 @@ Domain test on an isolated domain-integrated Windows machine with appropriate MS
 - [x] Implementasi pemeriksaan nama akun Windows melalui LookupAccountNameW pada worker, penyusunan izin Allow per hak akses, perbandingan DACL dan konfirmasi dengan pemeriksaan ulang. Pengguna mengetik nama akun atau grup. Penelusuran seluruh direktori pengguna dan grup belum tersedia.
 - [x] Pemeriksaan lokal menghasilkan 40 tes core dan 2 tes sys lulus. Clippy untuk target Windows MSVC dan actionlint lulus.
 - [ ] Verifikasi akun Windows pada runner. Akun domain remote **BELUM TERVERIFIKASI**.
+
+Uji tambahan setelah tag v0.7.0 memakai Bulk Paste dari msmq-core untuk mengirim 10.000 salinan pada antrean uji privat. Uji menjalankan pencarian dengan 10.001 hasil, mengganti pesan pada thread lain, lalu memeriksa lagi halaman terakhir. Hasil runner dicatat setelah proses selesai.

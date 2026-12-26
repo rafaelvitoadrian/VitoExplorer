@@ -166,3 +166,83 @@ fn active_queue_replacement_backup_and_restore() {
         assert_eq!(src.rows(), current);
     }
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn live_bulk_search_paging_and_concurrent_changes() {
+    use msmq_core::{
+        bulk::Progress,
+        execute_with_progress,
+        grid::View,
+        search::{Page, Window},
+    };
+    use std::time::Instant;
+    let _apartment = mq::Apartment::enter().unwrap();
+    let queue = Fixture::new(false);
+    let mut template = Message::default();
+    template.header.label = "VE load".into();
+    queue.run(vec![], Action::Send(template.clone()));
+    let original = queue.rows();
+    let start = Instant::now();
+    let bulk = prepare(
+        &Windows,
+        Request {
+            queue: queue.0.clone(),
+            selection: original.clone(),
+            action: Action::Bulk {
+                repetitions: 10_000,
+                delay: 0,
+                templates: None,
+            },
+        },
+    )
+    .unwrap();
+    let progress = Progress::default();
+    execute_with_progress(&Windows, bulk, false, &progress).unwrap();
+    assert_eq!(progress.sent(), 10_000);
+    println!("10,000 bulk messages in {:?}", start.elapsed());
+
+    let view = View {
+        limit: 10_000,
+        sort: Some((6, true)),
+        ..Default::default()
+    };
+    let search = |page| {
+        let mut window = Window::new(page);
+        let mut cursor = mq::Cursor::open(&queue.0.format).unwrap();
+        let mut index = 0;
+        loop {
+            let headers = cursor.page(500).unwrap();
+            let end = headers.len() < 500;
+            for header in headers {
+                if view.includes(&header, index, &[], "VE load") {
+                    window.insert(&view, index, header, &[]);
+                }
+                index += 1;
+            }
+            if end {
+                break;
+            }
+        }
+        window
+    };
+    let first = search(Page::First);
+    assert_eq!((first.rows.len(), first.later), (10_000, 1));
+    let last = first.rows.last_key_value().unwrap().0.clone();
+    let second = search(Page::After(last.clone()));
+    assert_eq!(second.earlier, 10_000);
+    assert_eq!(second.rows.len(), 1);
+    let before = second.rows.first_key_value().unwrap().1.key;
+    assert_eq!(before, original[0].key);
+    let other = queue.0.clone();
+    std::thread::spawn(move || {
+        let _apartment = mq::Apartment::enter().unwrap();
+        mq::remove(&other.format, before, None).unwrap();
+        mq::send(&other.format, &template, None).unwrap();
+    })
+    .join()
+    .unwrap();
+    // The live page must not return the previously cached, now consumed header.
+    assert!(search(Page::After(last)).rows.is_empty());
+    assert_eq!(Windows.count(&queue.0).unwrap(), 10_001);
+}
