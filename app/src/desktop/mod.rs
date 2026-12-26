@@ -159,7 +159,11 @@ enum Dialog {
     },
     Edit {
         label: String,
-        body: String,
+        body: dialogs::EditBody,
+        priority: u8,
+        recoverable: bool,
+        app_specific: u32,
+        body_type: u32,
         keep: bool,
     },
     Acl {

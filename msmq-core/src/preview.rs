@@ -163,7 +163,7 @@ impl Preview {
             .map(|e| format!("{e}. Showing original bytes."));
         let decoded = result.as_deref().unwrap_or(&msg.body);
         let binary = crate::likely_nrbf(decoded) || crate::likely_nrbf(&msg.body);
-        let edit_text = if warning.is_none() && !binary && decoded.len() <= 65536 {
+        let edit_text = if warning.is_none() && !binary && decoded.len() <= 4 * 1024 * 1024 {
             TextEncoding::decode(decoded)
         } else {
             None
@@ -227,6 +227,25 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editing_uses_the_full_message_beyond_preview() {
+        let text = "漢字🦀".repeat(30_000);
+        for encoding in [
+            TextEncoding::Utf8,
+            TextEncoding::Utf8Bom,
+            TextEncoding::Utf16Le,
+            TextEncoding::Utf16Be,
+        ] {
+            let bytes = encoding.encode(&text);
+            let p = Preview::new(Message {
+                body: bytes.clone(),
+                ..Default::default()
+            });
+            assert!(p.warning.is_some());
+            let (kind, full) = p.edit_text.unwrap();
+            assert_eq!(kind.encode(&full), bytes);
+        }
+    }
     #[test]
     fn utf16_json_and_hex() {
         for be in [true, false] {

@@ -1,5 +1,8 @@
 use super::*;
-use msmq_core::{Backend, Windows};
+use msmq_core::{
+    Backend, Windows,
+    search::{Page, Position, Window},
+};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use msmq_core::{exchange, grid::View};
@@ -21,7 +24,7 @@ pub enum Job {
     Refresh(String, bool, BTreeMap<String, bool>, Vec<(String, bool)>),
     OpenNamed(String, String, bool, BTreeMap<String, bool>),
     Page(Queue, usize, View),
-    Search(Queue, View, String),
+    Search(Queue, View, String, Page),
     SearchPreview(Queue, Header, Compression),
     Preview(Queue, Header, Compression),
     SubmitText(Request, Compression),
@@ -56,7 +59,10 @@ pub enum SchemaChange {
     Create(String, Settings),
 }
 pub struct SearchResults {
-    pub hits: Vec<(usize, Header)>,
+    pub hits: Vec<(Position, Header)>,
+    pub query: String,
+    pub earlier: usize,
+    pub later: usize,
     pub scanned: usize,
     pub matches: usize,
     pub incomplete: usize,
@@ -235,7 +241,8 @@ fn column_values(
 fn search(
     q: &Queue,
     view: &View,
-    query: &str,
+    query: String,
+    page: Page,
     progress: &Progress,
 ) -> msmq_core::Result<SearchResults> {
     view.validate()?;
@@ -245,7 +252,11 @@ fn search(
         .map(|(_, expr)| msmq_core::column::Column::parse(expr))
         .collect::<msmq_core::Result<Vec<_>>>()?;
     let mut cursor = mq::Cursor::open(&q.format)?;
+    let mut window = Window::new(page);
     let mut results = SearchResults {
+        query,
+        earlier: 0,
+        later: 0,
         hits: vec![],
         scanned: 0,
         matches: 0,
@@ -264,11 +275,9 @@ fn search(
             }
             let (values, incomplete) = column_values(q, &header, view, &columns)?;
             results.incomplete += usize::from(incomplete);
-            if view.includes(&header, results.scanned, &values, query) {
+            if view.includes(&header, results.scanned, &values, &results.query) {
                 results.matches += 1;
-                if results.hits.len() < 10_000 {
-                    results.hits.push((results.scanned + 1, header));
-                }
+                window.insert(view, results.scanned, header, &values);
             }
             results.scanned += 1;
         }
@@ -276,6 +285,9 @@ fn search(
             break;
         }
     }
+    results.earlier = window.earlier;
+    results.later = window.later;
+    results.hits = window.rows.into_iter().collect();
     results.cancelled = progress.cancelled();
     Ok(results)
 }
@@ -686,7 +698,9 @@ fn process(
                 private,
             )
         }
-        Job::Search(q, view, query) => Update::Search(search(&q, &view, &query, progress)?),
+        Job::Search(q, view, query, page) => {
+            Update::Search(search(&q, &view, query, page, progress)?)
+        }
         Job::SearchPreview(q, h, mode) => {
             Update::SearchPreview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
         }

@@ -8,6 +8,7 @@ pub mod exchange;
 pub mod grid;
 mod nbfx;
 pub mod preview;
+pub mod search;
 mod wcf_dictionary;
 use msmq_sys as mq;
 pub use msmq_sys::{Header, Key, Message, Settings};

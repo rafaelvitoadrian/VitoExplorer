@@ -1,4 +1,56 @@
 use super::*;
+use msmq_core::search::Page;
+// Keep egui text layout bounded even for a multi-megabyte single-line payload.
+pub(super) struct EditBody {
+    parts: Vec<String>,
+    current: usize,
+}
+impl EditBody {
+    pub(super) fn new(mut text: &str) -> Self {
+        let mut parts = Vec::new();
+        while text.len() > 16_384 {
+            let end = text.floor_char_boundary(16_384);
+            let (part, rest) = text.split_at(end);
+            parts.push(part.to_owned());
+            text = rest;
+        }
+        parts.push(text.to_owned());
+        Self { parts, current: 0 }
+    }
+    fn show(&mut self, ui: &mut Ui, label: &mut String) {
+        if self.parts.len() > 1 {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(self.current > 0, egui::Button::new("Previous part"))
+                    .clicked()
+                {
+                    self.current -= 1;
+                }
+                ui.label(format!(
+                    "Body part {} of {}",
+                    self.current + 1,
+                    self.parts.len()
+                ));
+                if ui
+                    .add_enabled(
+                        self.current + 1 < self.parts.len(),
+                        egui::Button::new("Next part"),
+                    )
+                    .clicked()
+                {
+                    self.current += 1;
+                }
+            });
+        }
+        ui.push_id(self.current, |ui| {
+            editor(ui, label, &mut self.parts[self.current])
+        });
+    }
+    pub(super) fn join(self) -> String {
+        self.parts.concat()
+    }
+}
+
 impl Session {
     pub(super) fn fields(
         &mut self,
@@ -118,7 +170,7 @@ impl Session {
                         .desired_width(f32::INFINITY)
                         .char_limit(256),
                 );
-                ui.label("Up to 10,000 matches can be viewed. The scan continues counting until the end or cancellation.");
+                ui.label("Results follow the current sort, grouping and page size. Each page scans the live queue again.");
                 caption = "Search";
             }
             Dialog::SearchResults => {
@@ -142,16 +194,49 @@ impl Session {
                             results.incomplete
                         ));
                     }
+                    let mut navigate = None;
+                    ui.horizontal(|ui| {
+                        if ui.button("First").clicked() {
+                            navigate = Some(Page::First);
+                        }
+                        if let (Some((first, _)), Some((last, _))) =
+                            (results.hits.first(), results.hits.last())
+                        {
+                            if ui
+                                .add_enabled(results.earlier > 0, egui::Button::new("Previous"))
+                                .clicked()
+                            {
+                                navigate = Some(Page::Before(first.clone()));
+                            }
+                            ui.label(format!(
+                                "{}–{}",
+                                results.earlier + 1,
+                                results.earlier + results.hits.len()
+                            ));
+                            if ui
+                                .add_enabled(results.later > 0, egui::Button::new("Next"))
+                                .clicked()
+                            {
+                                navigate = Some(Page::After(last.clone()));
+                            }
+                        }
+                    });
                     let mut open = None;
                     ScrollArea::vertical()
                         .id_salt("search-results")
                         .max_height(250.)
                         .show_rows(ui, 22., results.hits.len(), |ui, range| {
                             for i in range {
-                                let (position, h) = &results.hits[i];
+                                let (key, h) = &results.hits[i];
+                                let position = key.index + 1;
+                                let group = if self.grid.group.is_some() {
+                                    format!("{} · ", key.group)
+                                } else {
+                                    String::new()
+                                };
                                 if ui
                                     .button(format!(
-                                        "#{position}  {}  ·  {}",
+                                        "{group}#{position}  {}  ·  {}",
                                         h.label,
                                         grid::human(h.size)
                                     ))
@@ -161,7 +246,14 @@ impl Session {
                                 }
                             }
                         });
-                    if let Some(h) = open
+                    if let Some(page) = navigate
+                        && let Some(q) = self.queue.clone()
+                    {
+                        let query = results.query.clone();
+                        self.searching = true;
+                        self.dispatch(Job::Search(q, self.grid.clone(), query, page));
+                        close = true;
+                    } else if let Some(h) = open
                         && let Some(q) = self.queue.clone()
                     {
                         self.dispatch(Job::SearchPreview(q, h, self.grid.compression));
@@ -265,7 +357,7 @@ impl Session {
                     caption = "Edit and resend…"
                 } else {
                     proceed = false;
-                    ui.label("Read-only. Editing requires a single selected UTF-8 or BOM-marked UTF-16 message up to 64 KiB and write access.");
+                    ui.label("Read-only. Editing requires a single selected UTF-8 or BOM-marked UTF-16 message up to 4 MiB and write access.");
                 }
                 if ui.button("Save Body…").clicked()
                     && let Some(q) = self.queue.clone()
@@ -504,7 +596,15 @@ impl Session {
                 );
                 ui.label(format!("Total {} messages", count * *repetitions));
             }
-            Dialog::Edit { label, body, keep } => {
+            Dialog::Edit {
+                label,
+                body,
+                keep,
+                priority,
+                recoverable,
+                app_specific,
+                body_type,
+            } => {
                 ui.heading("Edit Message");
                 if let Some((encoding, _)) =
                     self.preview.as_ref().and_then(|p| p.edit_text.as_ref())
@@ -526,7 +626,16 @@ impl Session {
                             }
                         }
                     });
-                editor(ui, label, body);
+                ui.horizontal(|ui| {
+                    ui.label("Priority");
+                    ui.add(egui::DragValue::new(priority).range(0..=7));
+                    ui.checkbox(recoverable, "Recoverable");
+                    ui.label("AppSpecific");
+                    ui.add(egui::DragValue::new(app_specific));
+                    ui.label("Body type");
+                    ui.add(egui::DragValue::new(body_type));
+                });
+                body.show(ui, label);
                 let replace =
                     self.host == "." && self.tx == Some(true) && self.destination == self.queue;
                 ui.add_enabled(replace, egui::Checkbox::new(keep, "Keep original message"));
@@ -665,7 +774,7 @@ impl Session {
             Dialog::Search(query) => {
                 if let Some(q) = self.queue.clone() {
                     self.searching = true;
-                    self.dispatch(Job::Search(q, self.grid.clone(), query));
+                    self.dispatch(Job::Search(q, self.grid.clone(), query, Page::First));
                 }
             }
             Dialog::Folder(name, pattern) => {
@@ -767,19 +876,35 @@ impl Session {
                     self.destination = self.queue.clone();
                     self.dialog = Some(Dialog::Edit {
                         label: p.msg.header.label.clone(),
-                        body: text.clone(),
+                        body: EditBody::new(text),
+                        priority: p.msg.header.priority,
+                        recoverable: p.msg.header.delivery == 1,
+                        app_specific: p.msg.header.app_specific,
+                        body_type: p.msg.header.body_type,
                         keep: true,
                     });
                 }
             }
             Dialog::Acl { before, after } => self.review(Action::Permissions { before, after }),
-            Dialog::Edit { label, body, keep } => {
+            Dialog::Edit {
+                label,
+                body,
+                keep,
+                priority,
+                recoverable,
+                app_specific,
+                body_type,
+            } => {
                 if let Some(p) = self.preview.take()
                     && let Some((encoding, _)) = p.edit_text
                 {
                     let mut msg = p.msg;
                     msg.header.label = label;
-                    msg.body = encoding.encode(&body);
+                    msg.header.priority = priority;
+                    msg.header.delivery = recoverable.into();
+                    msg.header.app_specific = app_specific;
+                    msg.header.body_type = body_type;
+                    msg.body = encoding.encode(&body.join());
                     msg.header.size = msg.body.len() as u32;
                     if keep && let Some(queue) = self.destination.take() {
                         self.dispatch(Job::SubmitText(

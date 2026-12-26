@@ -240,7 +240,11 @@ fn dialog_gallery_renders_and_escape_cancels() {
         },
         Dialog::Edit {
             label: "Sample".into(),
-            body: "test".into(),
+            body: dialogs::EditBody::new("test"),
+            priority: 3,
+            recoverable: true,
+            app_specific: 0,
+            body_type: 0,
             keep: true,
         },
     ] {
@@ -248,4 +252,10 @@ fn dialog_gallery_renders_and_escape_cancels() {
         press(&ctx, &mut s, Key::Escape, false);
         assert!(s.dialog.is_none() && !s.busy);
     }
+}
+
+#[test]
+fn editing_chunks_preserves_unicode_at_page_boundaries() {
+    let input = "🦀a日\r\n".repeat(100_000);
+    assert_eq!(dialogs::EditBody::new(&input).join(), input);
 }

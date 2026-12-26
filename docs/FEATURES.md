@@ -440,3 +440,8 @@ Domain test on an isolated domain-integrated Windows machine with appropriate MS
 - [x] Mock memeriksa penolakan purge saat ID berubah walaupun jumlah tetap, termasuk pembatalan sebelum receive. Purge membaca ulang daftar lookup ID dan message ID saat konfirmasi, lalu menghapus hanya ID yang ditinjau. Pada queue transactional semua receive menggunakan satu transaksi. Nontransactional dapat berhenti setelah sebagian pesan dihapus.
 - [x] Pengujian file mencakup kegagalan saat menulis, tujuan yang sudah ada, dan arsip terpotong. Backup membandingkan urutan ID pada dua pemindaian peek sebelum menerbitkan file. Ini mendeteksi perbedaan yang terlihat di kedua pemindaian. Produsen dan konsumen tetap berjalan selama prosesnya.
 - [ ] Pengujian Windows MSMQ atas pergantian pesan oleh thread lain, backup, restore dan purge pada kedua tipe queue. **BELUM TERVERIFIKASI** saat commit implementasi.
+
+### Pencarian dan editor
+
+- [x] Hasil pencarian seluruh queue memakai urutan, grup dan ukuran halaman aktif. Setiap halaman memindai ulang dari awal dengan peek dan menyimpan satu halaman hasil. Uji maju/mundur 10.017 baris meliputi nilai sama dan sort numerik. Perubahan di queue dapat menggeser hasil antarhalaman.
+- [x] Uji round-trip UTF-8, UTF-8 BOM, UTF-16 LE/BE melewati batas preview. Editor membagi teks besar per bagian dengan batas 16 KiB saat dibuka dan mempertahankan encoding. Preview tetap 64 KiB. Batas payload 4 MiB juga mencakup extension saat kirim. Dialog edit mendukung priority, delivery, AppSpecific dan body type.
