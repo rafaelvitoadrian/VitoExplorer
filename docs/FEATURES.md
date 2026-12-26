@@ -445,3 +445,9 @@ Domain test on an isolated domain-integrated Windows machine with appropriate MS
 
 - [x] Hasil pencarian seluruh queue memakai urutan, grup dan ukuran halaman aktif. Setiap halaman memindai ulang dari awal dengan peek dan menyimpan satu halaman hasil. Uji maju/mundur 10.017 baris meliputi nilai sama dan sort numerik. Perubahan di queue dapat menggeser hasil antarhalaman.
 - [x] Uji round-trip UTF-8, UTF-8 BOM, UTF-16 LE/BE melewati batas preview. Editor membagi teks besar per bagian dengan batas 16 KiB saat dibuka dan mempertahankan encoding. Preview tetap 64 KiB. Batas payload 4 MiB juga mencakup extension saat kirim. Dialog edit mendukung priority, delivery, AppSpecific dan body type.
+
+### Izin queue dan pemeriksaan rilis
+
+- [x] Implementasi pemeriksaan nama akun Windows melalui LookupAccountNameW pada worker, penyusunan izin Allow per hak akses, perbandingan DACL dan konfirmasi dengan pemeriksaan ulang. Pengguna mengetik nama akun atau grup. Penelusuran seluruh direktori pengguna dan grup belum tersedia.
+- [x] Pemeriksaan lokal menghasilkan 40 tes core dan 2 tes sys lulus. Clippy untuk target Windows MSVC dan actionlint lulus.
+- [ ] Verifikasi akun Windows pada runner. Akun domain remote **BELUM TERVERIFIKASI**.

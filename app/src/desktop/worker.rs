@@ -33,6 +33,7 @@ pub enum Job {
     Create(String, bool),
     Properties(Queue),
     Acl(Queue),
+    ResolveAccount(String, Box<acl::Editor>),
     Export(Queue, Vec<Header>, Format),
     ExportQueues(Vec<Entry>),
     Backup(Queue),
@@ -81,7 +82,7 @@ pub enum Update {
     Review(Box<Plan>),
     Changed(String),
     Properties(Settings),
-    Acl(String),
+    Acl(Box<acl::Editor>),
     Notice(String),
     Views(Library),
 }
@@ -350,7 +351,15 @@ fn process(
             exchange::write(&file, &bytes)?;
             Update::Notice(format!("Saved {}", file.display()))
         }
-        Job::Acl(q) => Update::Acl(b.permissions(&q)?),
+        Job::Acl(q) => Update::Acl(Box::new(acl::Editor::new(b.permissions(&q)?))),
+        Job::ResolveAccount(host, mut editor) => {
+            editor.error = editor
+                .resolve(&host)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            Update::Acl(editor)
+        }
         Job::ReadViews(host) => {
             let path = view_path(&host)?;
             let db: Library = if path.exists() {

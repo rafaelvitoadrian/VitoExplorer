@@ -792,6 +792,39 @@ impl Drop for LocalBlock {
         }
     }
 }
+pub fn account_sid(host: &str, account: &str) -> Result<String> {
+    use windows::Win32::Security::{
+        Authorization::ConvertSidToStringSidW, LookupAccountNameW, PSID, SID_NAME_USE,
+    };
+    let computer = wide(host)?;
+    let target = if host == "." {
+        PCWSTR::null()
+    } else {
+        PCWSTR(computer.as_ptr())
+    };
+    // SID_MAX_SUB_AUTHORITIES is 15. Windows SECURITY_MAX_SID_SIZE is 68 bytes.
+    let mut storage = [0u32; 17];
+    let mut bytes = std::mem::size_of_val(&storage) as u32;
+    let mut domain = [0u16; 512];
+    let mut chars = domain.len() as u32;
+    let mut kind = SID_NAME_USE::default();
+    let sid = PSID(storage.as_mut_ptr().cast());
+    let mut text = PWSTR::null();
+    unsafe {
+        LookupAccountNameW(
+            target,
+            &wide(account)?,
+            Some(sid),
+            &mut bytes,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut chars,
+            &mut kind,
+        )?;
+        ConvertSidToStringSidW(sid, &mut text)?;
+        let _owned = LocalBlock(HLOCAL(text.0.cast()));
+        text.to_string().map_err(|_| Error::Invalid("Invalid SID"))
+    }
+}
 pub fn permissions(format: &str) -> Result<String> {
     let name = wide(format)?;
     let mut len = 0;

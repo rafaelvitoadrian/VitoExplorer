@@ -644,11 +644,16 @@ impl Session {
                     ui.label("Replacement requires the same transactional queue.");
                 }
             }
-            Dialog::Acl { before, after } => {
-                ui.heading("Queue Permissions   ·   DACL (SDDL)");
-                ui.monospace(before.as_str());
-                ui.add_enabled(self.can_write(), egui::TextEdit::multiline(after));
-                proceed = self.can_write() && before != after;
+            Dialog::Acl(editor) => {
+                let enabled = self.can_write();
+                if editor.show(ui, enabled) {
+                    let pending =
+                        std::mem::replace(editor, Box::new(acl::Editor::new(String::new())));
+                    self.dispatch(Job::ResolveAccount(self.host.clone(), pending));
+                    close = true;
+                }
+                caption = "Review changes";
+                proceed = enabled && editor.before != editor.after;
             }
             Dialog::Confirm(p) => {
                 ui.heading("Confirm Operation");
@@ -885,7 +890,10 @@ impl Session {
                     });
                 }
             }
-            Dialog::Acl { before, after } => self.review(Action::Permissions { before, after }),
+            Dialog::Acl(editor) => self.review(Action::Permissions {
+                before: editor.before,
+                after: editor.after,
+            }),
             Dialog::Edit {
                 label,
                 body,

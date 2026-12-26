@@ -21,7 +21,7 @@ Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. S
 
 - Gunakan **Queue → Open Queue by Name** untuk membuka private atau public queue yang diketahui namanya. Akses peek tetap mengikuti izin Windows. Klik queue untuk peek. Ctrl+klik atau klik tengah membuka tab baru. Ctrl+Tab berpindah tab, Ctrl+W menutupnya.
 - Atur **Limit** dari 10 sampai 10.000 baris per halaman. Statistik dan daftar pesan memiliki kontrol **Refresh** terpisah. Waktu ditampilkan dalam UTC.
-- Klik judul kolom untuk mengurutkan dan klik kanan untuk mengelompokkan. Isi filter di bawah judul, misalnya `order%paid` atau `>=1024` pada Body size. Ctrl+F membuka filter lanjutan. Filter dan urutan tabel berlaku pada halaman aktif. Gunakan **Search Queue** untuk memindai semua halaman dengan filter aktif.
+- Klik judul kolom untuk mengurutkan dan klik kanan untuk mengelompokkan. Isi filter di bawah judul, misalnya `order%paid` atau `>=1024` pada Body size. Ctrl+F membuka filter lanjutan. Filter dan urutan tabel berlaku pada halaman aktif. Gunakan **Search Queue** untuk menerapkan filter, urutan dan grup pada seluruh queue. **Previous** dan **Next** membaca ulang queue dan memakai batas halaman yang dipilih.
 - Buka **View → Add/Remove Columns** untuk XPath, JSONPath atau regex seperti `re:order=([0-9]+)`. Simpan pengaturan dengan Ctrl+Shift+S. Nilai filter kolom tersimpan di profil Windows.
 - Pilih pesan untuk melihat body dan extension. Klik ganda untuk properti dan editor. **View → Body Compression** mendukung GZip dan Deflate. NRBF dibaca sebatas header, tanpa deserialisasi objek.
 
@@ -35,9 +35,11 @@ Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote,
 - Buka **File → New Window** untuk seret pesan ke queue pada jendela VitoExplorer lain. Tahan Ctrl untuk menyalin. Konfirmasi muncul pada jendela sumber.
 - Move antar-queue transactional lokal menggunakan satu transaksi MSMQ. Jika status commit tidak pasti, periksa kedua queue sebelum mencoba lagi.
 - Pada queue nontransactional, aplikasi memverifikasi salinan sebelum menghapus sumber. Gangguan di antara kedua langkah dapat menyisakan duplikat.
-- **Queue → Back Up All Messages** menyimpan semua pesan yang dapat di-peek ke satu file baru berakhiran `.vebackup`. **Restore Message Backup** memeriksa keutuhan file dan menampilkan jumlah pesan sebelum konfirmasi. Jika queue sedang aktif, isi backup dapat berubah selama pembacaan. Pada restore nontransactional, kegagalan setelah beberapa pengiriman dapat meninggalkan sebagian pesan di tujuan.
+- **Queue → Back Up All Messages** menyimpan semua pesan yang dapat di-peek ke satu file baru berakhiran `.vebackup`. **Restore Message Backup** memeriksa keutuhan file dan menampilkan jumlah pesan sebelum konfirmasi. Backup hanya dipublikasikan bila urutan ID cocok dalam dua pemindaian. Jika pesan berubah di tengah proses, ulangi saat queue stabil. Pada restore nontransactional, kegagalan setelah beberapa pengiriman dapat meninggalkan sebagian pesan di tujuan.
 - Pengiriman ulang membuat ID dan waktu kirim baru. Arsip VE dapat memuat data sensitif dalam bentuk terbaca. Simpan di lokasi yang terlindungi.
-- Purge dapat ikut menghapus pesan yang baru tiba setelah hitungan terakhir. Hentikan produsen dan konsumen sebelum operasi massal bila cakupan harus tetap.
+- **Purge** memeriksa kembali ID pesan yang ditinjau lalu menghapus per ID. Gunakan **Stop** untuk membatalkan operasi. Pada queue nontransactional penghapusan yang sudah terjadi bersifat permanen. **Delete Queue** menghapus seluruh antrean termasuk pesan yang baru masuk.
+- **Queue → Permissions** menerima nama pengguna atau grup Windows. Pilih hak akses, klik **Check name and stage Allow**, periksa SID dan perubahan izin, lalu klik **Review changes** untuk menuju konfirmasi akhir.
+- Editor membuka teks UTF-8 dan UTF-16 dengan BOM hingga 4 MiB dalam beberapa bagian. Saat mengirim ulang, sesuaikan Priority, Recoverable, AppSpecific dan Body type sesuai kebutuhan. Ukuran payload yang dikirim termasuk extension dibatasi 4 MiB.
 
 ## Pertukaran data
 

@@ -1,3 +1,4 @@
+mod acl;
 mod commands;
 mod dialogs;
 mod look;
@@ -166,10 +167,7 @@ enum Dialog {
         body_type: u32,
         keep: bool,
     },
-    Acl {
-        before: String,
-        after: String,
-    },
+    Acl(Box<acl::Editor>),
     Props(Settings),
     Confirm(Box<Plan>),
 }
@@ -371,12 +369,7 @@ impl Session {
                         self.load(0);
                     }
                 }
-                Ok(Update::Acl(before)) => {
-                    self.dialog = Some(Dialog::Acl {
-                        after: before.clone(),
-                        before,
-                    })
-                }
+                Ok(Update::Acl(editor)) => self.dialog = Some(Dialog::Acl(editor)),
                 Ok(Update::Outgoing(q, status)) => self.dialog = Some(Dialog::Outgoing(q, status)),
                 Ok(Update::Opened(entry, leaf, private)) => {
                     let queue = entry.queue.clone();

@@ -132,6 +132,10 @@ fn live_acl_denies_peek() {
     let _com = Apartment::enter().unwrap();
     let q = Fixture::new("acl", false);
     q.check();
+    let account = std::env::var("USERNAME").unwrap();
+    let sid = account_sid(".", &account).unwrap();
+    assert!(sid.starts_with("S-1-"));
+    assert!(account_sid(".", "test_ve_nonexistent_account_657823").is_err());
     let original = permissions(&q.format).unwrap();
     let at = original.find('(').unwrap();
     let mut restricted = original.clone();

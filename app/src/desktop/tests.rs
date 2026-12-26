@@ -223,6 +223,7 @@ fn dialog_gallery_renders_and_escape_cancels() {
     let mut s = session(&ctx);
     for dlg in [
         Dialog::About,
+        Dialog::Acl(Box::new(acl::Editor::new("D:(A;;0x2;;;WD)".into()))),
         Dialog::Columns(View::default()),
         Dialog::Filters(View::default(), String::new()),
         Dialog::Views,
