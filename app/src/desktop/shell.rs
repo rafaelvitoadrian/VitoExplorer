@@ -388,7 +388,7 @@ impl Session {
                     }
                 }
                 if self.bulk {
-                    ui.label(format!("Sent {}", self.worker.progress.sent()));
+                    ui.label(format!("Processed {}", self.worker.progress.sent()));
                     if ui.button("Stop").clicked() {
                         self.worker.progress.cancel()
                     }

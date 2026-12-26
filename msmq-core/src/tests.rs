@@ -5,6 +5,7 @@ struct Mock {
     source: Cell<u32>,
     target: Cell<u32>,
     transactional: Cell<bool>,
+    generation: Cell<u8>,
     fail_send: Cell<bool>,
     fail_commit: Cell<bool>,
     fail_verify: Cell<bool>,
@@ -71,9 +72,13 @@ impl Backend for Mock {
         }
         Ok(())
     }
-    fn purge(&self, _: &Queue) -> mq::Result<()> {
-        self.source.set(0);
-        Ok(())
+    fn keys(&self, _: &Queue, expected: u32) -> mq::Result<Vec<Key>> {
+        Ok((0..expected)
+            .map(|i| Key {
+                lookup: u64::from(i) + 1,
+                id: [self.generation.get(); 20],
+            })
+            .collect())
     }
     fn delete(&self, _: &Queue) -> mq::Result<()> {
         unreachable!()
@@ -390,5 +395,26 @@ fn local_private_direct_names_require_matching_local_paths() {
     ] {
         r.queue.format = bad.into();
         assert!(r.queue.writable().is_err());
+    }
+}
+
+#[test]
+fn purge_rejects_replacements_and_cancel_before_first_receive() {
+    for transactional in [false, true] {
+        let (b, mut r) = setup();
+        b.transactional.set(transactional);
+        r.action = Action::Purge;
+        let plan = prepare(&b, r.clone()).unwrap();
+        b.generation.set(1);
+        assert!(execute(&b, plan, false).is_err());
+        assert!(b.calls.borrow().is_empty());
+        let progress = bulk::Progress::default();
+        progress.cancel();
+        assert!(
+            execute_with_progress(&b, prepare(&b, r.clone()).unwrap(), false, &progress).is_err()
+        );
+        assert_eq!(b.source.get(), 2);
+        execute(&b, prepare(&b, r).unwrap(), false).unwrap();
+        assert_eq!(b.source.get(), 0);
     }
 }

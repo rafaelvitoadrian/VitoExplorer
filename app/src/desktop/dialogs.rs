@@ -823,10 +823,7 @@ impl Session {
                     })
                 }
             }
-            Dialog::Confirm(p) => {
-                self.bulk = p.is_bulk();
-                self.dispatch(Job::Apply(*p))
-            }
+            Dialog::Confirm(p) => self.dispatch(Job::Apply(*p)),
             Dialog::Props(s) => self.review(Action::Configure(s)),
             Dialog::Create { label, private, tx } => match mq::path(&self.host, &label, private) {
                 Ok(path) => self.dispatch(Job::Create(path, tx)),

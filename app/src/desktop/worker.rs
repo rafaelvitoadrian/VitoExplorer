@@ -501,18 +501,7 @@ fn process(
             else {
                 return Ok(Update::Notice("Cancelled".into()));
             };
-            let mut cursor = mq::Cursor::open(&q.format)?;
-            let mut writer = msmq_core::backup::Writer::create(&path)?;
-            loop {
-                let rows = cursor.page(500)?;
-                for row in &rows {
-                    writer.append(&b.read(&q, row)?)?;
-                }
-                if rows.len() < 500 {
-                    break;
-                }
-            }
-            let count = writer.finish()?;
+            let count = msmq_core::backup::save_queue(&path, &q, progress)?;
             Update::Notice(format!(
                 "Backed up {count} messages by peek to {}",
                 path.display()
@@ -529,7 +518,7 @@ fn process(
             else {
                 return Ok(Update::Notice("Cancelled".into()));
             };
-            let backup = msmq_core::backup::Backup::inspect(&path)?;
+            let backup = msmq_core::backup::Backup::inspect_with_progress(&path, progress)?;
             Update::Review(Box::new(msmq_core::prepare(
                 &b,
                 Request {
@@ -719,7 +708,7 @@ fn process(
             msmq_core::execute_with_progress(&b, plan, read_only, progress)?;
             if progress.sent() > 0 {
                 return Ok(Update::Changed(format!(
-                    "{} pesan dikirim",
+                    "{} pesan diproses",
                     progress.sent()
                 )));
             }

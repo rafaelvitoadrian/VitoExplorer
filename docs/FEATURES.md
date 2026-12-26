@@ -434,3 +434,9 @@ Domain test on an isolated domain-integrated Windows machine with appropriate MS
 - Load Balance mendukung tujuan remote untuk operasi nontransactional jika MSMQ dapat memverifikasi identitas queue. Pemindahan transactional tetap lokal. Preview WCF mendukung tambahan GUID, QName dan array numerik tertentu.
 
 **Hasil Windows v0.6.0.** Pada commit 1159ba5, 58 tes lulus dan 0 gagal, termasuk 8 tes native serta 1 tes integrasi core yang memakai MSMQ asli. Cursor membaca 100.001 pesan dalam 593 ms pada fixture runner. Smoke test membuka EXE portabel. Tiga probe domain/remote dilewati karena lab tidak tersedia. Unduhan publik berukuran 13.522.432 byte, SHA-256 `97c2494084a4dda777e84bbab70eb665c7439fcff5169610fce5c9125400faa4`. [Log Windows](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/49975038667)
+
+## v0.7.0 — operasi pada queue aktif
+
+- [x] Mock memeriksa penolakan purge saat ID berubah walaupun jumlah tetap, termasuk pembatalan sebelum receive. Purge membaca ulang daftar lookup ID dan message ID saat konfirmasi, lalu menghapus hanya ID yang ditinjau. Pada queue transactional semua receive menggunakan satu transaksi. Nontransactional dapat berhenti setelah sebagian pesan dihapus.
+- [x] Pengujian file mencakup kegagalan saat menulis, tujuan yang sudah ada, dan arsip terpotong. Backup membandingkan urutan ID pada dua pemindaian peek sebelum menerbitkan file. Ini mendeteksi perbedaan yang terlihat di kedua pemindaian. Produsen dan konsumen tetap berjalan selama prosesnya.
+- [ ] Pengujian Windows MSMQ atas pergantian pesan oleh thread lain, backup, restore dan purge pada kedua tipe queue. **BELUM TERVERIFIKASI** saat commit implementasi.

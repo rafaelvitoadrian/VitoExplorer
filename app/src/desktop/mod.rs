@@ -298,6 +298,8 @@ impl Session {
     }
     fn dispatch(&mut self, job: Job) {
         if !self.busy {
+            self.bulk = matches!(job, Job::Backup(_) | Job::RestoreBackup(_))
+                || matches!(&job, Job::Apply(plan) if plan.can_cancel());
             self.busy = self.worker.send(job, self.read_only);
             if !self.busy {
                 self.status = "Worker tidak tersedia".into()

@@ -841,6 +841,17 @@ pub fn change_permissions(format: &str, dacl: &str) -> Result<()> {
     Ok(())
 }
 
+/// Move a completed file into place without replacing a concurrent save.
+pub fn publish_backup(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+    use windows::Win32::Storage::FileSystem::MoveFileW;
+    let source = HSTRING::from(from.as_os_str());
+    let target = HSTRING::from(to.as_os_str());
+    unsafe {
+        MoveFileW(&source, &target)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

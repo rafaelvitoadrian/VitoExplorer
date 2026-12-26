@@ -101,3 +101,68 @@ fn private_queue_send_copy_move_and_stale_confirmation() {
         assert!(dst.rows().is_empty());
     }
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn active_queue_replacement_backup_and_restore() {
+    use msmq_core::{
+        backup::{Backup, save_queue},
+        bulk::Progress,
+    };
+    let _apartment = mq::Apartment::enter().unwrap();
+    for tx in [false, true] {
+        let src = Fixture::new(tx);
+        let dest = Fixture::new(tx);
+        let message = Message {
+            body: vec![42; 128 * 1024],
+            extension: vec![1, 2, 3],
+            ..Message::default()
+        };
+        src.run(vec![], Action::Send(message.clone()));
+        let review = || {
+            prepare(
+                &Windows,
+                Request {
+                    queue: src.0.clone(),
+                    selection: vec![],
+                    action: Action::Purge,
+                },
+            )
+            .unwrap()
+        };
+        let plan = review();
+        let old = src.rows();
+        let other = src.0.clone();
+        std::thread::spawn(move || {
+            let _com = mq::Apartment::enter().unwrap();
+            let transaction = tx.then(mq::Transaction::begin).transpose().unwrap();
+            mq::remove(&other.format, old[0].key, transaction.as_ref()).unwrap();
+            mq::send(&other.format, &message, transaction.as_ref()).unwrap();
+            if let Some(t) = transaction {
+                t.commit().unwrap();
+            }
+        })
+        .join()
+        .unwrap();
+        assert!(execute(&Windows, plan, false).is_err());
+        let current = src.rows();
+        assert_eq!(current.len(), 1);
+        let path = std::env::temp_dir().join(format!(
+            "{}.vebackup",
+            src.0.name.rsplit('\\').next().unwrap()
+        ));
+        let cancelled = Progress::default();
+        cancelled.cancel();
+        assert!(save_queue(&path, &src.0, &cancelled).is_err());
+        assert!(!path.exists());
+        assert_eq!(save_queue(&path, &src.0, &Progress::default()).unwrap(), 1);
+        assert_eq!(current, src.rows());
+        let file = Backup::inspect(&path).unwrap();
+        dest.run(vec![], Action::RestoreBackup(file));
+        std::fs::remove_file(path).unwrap();
+        let restored = Windows.read(&dest.0, &dest.rows()[0]).unwrap();
+        assert_eq!(restored.body, vec![42; 128 * 1024]);
+        assert_eq!(restored.extension, vec![1, 2, 3]);
+        assert_eq!(src.rows(), current);
+    }
+}

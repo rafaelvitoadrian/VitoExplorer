@@ -1,5 +1,5 @@
 //! Streaming message backups. A valid footer covers the count and every record.
-use crate::{Error, Message, Result};
+use crate::{Error, Message, Result, bulk::Progress};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
@@ -59,6 +59,70 @@ impl Writer {
     }
 }
 
+// Publish only a completed file. A concurrent save must never be overwritten.
+struct Pending(PathBuf);
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub fn save_checked(path: &Path, write: impl FnOnce(&mut Writer) -> Result<()>) -> Result<u64> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| invalid())?
+        .as_nanos();
+    let temporary = path.with_file_name(format!(".ve-{}-{stamp}.partial", std::process::id()));
+    let mut writer = Writer::create(&temporary)?;
+    let pending = Pending(temporary);
+    let result = write(&mut writer);
+    if let Err(error) = result {
+        drop(writer);
+        return Err(error);
+    }
+    let count = writer.finish()?;
+    #[cfg(windows)]
+    msmq_sys::publish_backup(&pending.0, path)?;
+    #[cfg(not(windows))]
+    std::fs::hard_link(&pending.0, path).map_err(io_error)?;
+    Ok(count)
+}
+
+#[cfg(windows)]
+pub fn save_queue(path: &Path, queue: &crate::Queue, progress: &Progress) -> Result<u64> {
+    use crate::{Backend, Windows};
+    use msmq_sys::Cursor;
+    save_checked(path, |writer| {
+        // Compare the order and identity of messages on two independent cursor passes.
+        let scan = |mut writer: Option<&mut Writer>| -> Result<[u8; 32]> {
+            let mut cursor = Cursor::open(&queue.format)?;
+            let mut digest = Sha256::new();
+            loop {
+                progress.check()?;
+                let page = cursor.page(500)?;
+                for header in &page {
+                    progress.check()?;
+                    digest.update(header.key.lookup.to_le_bytes());
+                    digest.update(header.key.id);
+                    if let Some(output) = writer.as_mut() {
+                        output.append(&Windows.read(queue, header)?)?;
+                        progress.advance();
+                    }
+                }
+                if page.len() < 500 {
+                    return Ok(digest.finalize().into());
+                }
+            }
+        };
+        if scan(Some(writer))? != scan(None)? {
+            return Err(Error::Refused(
+                "Message list changed during backup. Retry when the queue is stable.",
+            ));
+        }
+        progress.check()
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Backup {
     path: PathBuf,
@@ -67,8 +131,11 @@ pub struct Backup {
 }
 impl Backup {
     pub fn inspect(path: &Path) -> Result<Self> {
+        Self::inspect_with_progress(path, &Progress::default())
+    }
+    pub fn inspect_with_progress(path: &Path, progress: &Progress) -> Result<Self> {
         let mut reader = open(path)?;
-        let (count, digest) = scan(&mut reader, |_| Ok(()))?;
+        let (count, digest) = scan(&mut reader, |_| progress.check())?;
         Ok(Self {
             path: path.to_owned(),
             count,
@@ -82,13 +149,23 @@ impl Backup {
         &self.path
     }
     pub fn restore(&self, send: impl FnMut(Message) -> Result<()>) -> Result<()> {
+        self.restore_with_progress(&Progress::default(), send)
+    }
+    pub fn restore_with_progress(
+        &self,
+        progress: &Progress,
+        mut send: impl FnMut(Message) -> Result<()>,
+    ) -> Result<()> {
         // On Windows the same file handle denies writes/deletion throughout both passes.
         let mut reader = open(&self.path)?;
-        if scan(&mut reader, |_| Ok(()))? != (self.count, self.digest) {
+        if scan(&mut reader, |_| progress.check())? != (self.count, self.digest) {
             return Err(invalid());
         }
         reader.rewind().map_err(io_error)?;
-        scan(&mut reader, send)?;
+        scan(&mut reader, |msg| {
+            progress.check()?;
+            send(msg)
+        })?;
         Ok(())
     }
 }
@@ -146,6 +223,23 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_save_never_publishes_partial_data_or_replaces_a_file() {
+        let path = std::env::temp_dir().join(format!("test_ve_publish_{}", std::process::id()));
+        let write = |w: &mut Writer| w.append(&Message::default());
+        assert!(
+            save_checked(&path, |w| {
+                write(w)?;
+                Err(invalid())
+            })
+            .is_err()
+        );
+        assert!(!path.exists());
+        assert_eq!(save_checked(&path, write).unwrap(), 1);
+        assert!(save_checked(&path, |_| Ok(())).is_err());
+        assert_eq!(Backup::inspect(&path).unwrap().count(), 1);
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn verifies_completed_file_before_first_send() {
         let path = std::env::temp_dir().join(format!(

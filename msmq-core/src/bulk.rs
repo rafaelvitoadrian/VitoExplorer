@@ -11,6 +11,16 @@ impl Progress {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release)
     }
+    pub fn check(&self) -> Result<()> {
+        if self.cancelled() {
+            Err(Error::Refused("Operation cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+    pub fn advance(&self) {
+        self.sent.fetch_add(1, Ordering::Release);
+    }
     pub fn sent(&self) -> usize {
         self.sent.load(Ordering::Acquire)
     }

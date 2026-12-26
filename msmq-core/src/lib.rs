@@ -165,10 +165,14 @@ pub struct Plan {
     target: Option<Settings>,
     count: u32,
     balance_targets: Vec<Settings>,
+    purge_keys: Vec<Key>,
 }
 impl Plan {
-    pub fn is_bulk(&self) -> bool {
-        matches!(self.request.action, Action::Bulk { .. })
+    pub fn can_cancel(&self) -> bool {
+        matches!(
+            self.request.action,
+            Action::Bulk { .. } | Action::Purge | Action::RestoreBackup(_)
+        )
     }
     pub fn description(&self) -> String {
         let r = &self.request;
@@ -183,7 +187,15 @@ impl Plan {
                 n * repetitions,
                 templates.as_ref().unwrap_or(&r.queue).name
             ),
-            Action::Purge => format!("Purge seluruh {} pesan", self.count),
+            Action::Purge => format!(
+                "Purge {} pesan yang sudah ditinjau. Pesan baru dibiarkan di queue. {}",
+                self.count,
+                if self.source.transactional {
+                    "Satu transaksi untuk semua pesan."
+                } else {
+                    "Jika terhenti, pesan yang sudah dihapus tidak bisa dikembalikan."
+                }
+            ),
             Action::DeleteQueue => format!("Hapus queue beserta {} pesan", self.count),
             Action::Configure(s) => format!("Ubah properti dari {:?} ke {s:?}", self.source),
             Action::ReturnToParent => format!(
@@ -250,7 +262,7 @@ impl Plan {
         {
             description.push_str("\nMSMQ may accept a remote send into an outgoing queue before it reaches the destination.");
         }
-        if matches!(r.action, Action::DeleteQueue | Action::Purge) {
+        if matches!(r.action, Action::DeleteQueue) {
             description.push_str("\nPesan yang tiba selama operasi juga dapat terhapus.")
         }
         description
@@ -271,7 +283,7 @@ pub trait Backend {
     fn send(&self, q: &Queue, m: &Message, tx: Option<&Self::Tx>) -> mq::Result<[u8; 20]>;
     fn remove(&self, q: &Queue, key: Key, tx: Option<&Self::Tx>) -> mq::Result<()>;
     fn verify_copy(&self, q: &Queue, id: [u8; 20], m: &Message) -> mq::Result<()>;
-    fn purge(&self, q: &Queue) -> mq::Result<()>;
+    fn keys(&self, q: &Queue, expected: u32) -> mq::Result<Vec<Key>>;
     fn delete(&self, q: &Queue) -> mq::Result<()>;
     fn subqueue_move(
         &self,
@@ -457,7 +469,17 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
         }
     }
     let count = b.count(q)?;
+    let purge_keys = if matches!(request.action, Action::Purge) {
+        let keys = b.keys(q, count)?;
+        if keys.len() != count as usize {
+            return Err(Error::Refused("Queue changed while reviewing purge"));
+        }
+        keys
+    } else {
+        Vec::new()
+    };
     Ok(Plan {
+        purge_keys,
         request,
         source,
         target,
@@ -480,7 +502,8 @@ pub fn execute_with_progress<B: Backend>(
         return Err(Error::Refused("Koneksi menjadi read-only"));
     }
     let current = prepare(b, plan.request)?;
-    if plan.balance_targets != current.balance_targets
+    if plan.purge_keys != current.purge_keys
+        || plan.balance_targets != current.balance_targets
         || (plan.count, plan.source, plan.target)
             != (
                 current.count,
@@ -512,7 +535,7 @@ pub fn execute_with_progress<B: Backend>(
             return Ok(b.subqueue_move(q, name, &r.selection, current.source.transactional)?);
         }
         Action::Permissions { after, .. } => return Ok(b.set_permissions(q, after)?),
-        Action::Purge => return Ok(b.purge(q)?),
+
         Action::DeleteQueue => return Ok(b.delete(q)?),
         Action::Configure(s) => return Ok(b.configure(q, s)?),
         _ => {}
@@ -523,11 +546,31 @@ pub fn execute_with_progress<B: Backend>(
         .unwrap_or(&current.source)
         .transactional;
     let tx = transactional.then(|| b.begin()).transpose()?;
-    if let Action::RestoreBackup(file) = &r.action {
+    if matches!(r.action, Action::Purge) {
+        for (done, key) in current.purge_keys.into_iter().enumerate() {
+            let result = progress
+                .check()
+                .and_then(|_| Ok(b.remove(q, key, tx.as_ref())?));
+            if let Err(error) = result {
+                if tx.is_some() || done == 0 {
+                    return Err(error);
+                }
+                return Err(Error::Partial {
+                    done,
+                    reason: error.to_string(),
+                });
+            }
+            progress.advance();
+        }
+        if tx.is_some() {
+            progress.check()?;
+        }
+    } else if let Action::RestoreBackup(file) = &r.action {
         let mut done = 0;
-        let result = file.restore(|msg| {
+        let result = file.restore_with_progress(progress, |msg| {
             b.send(q, &msg, tx.as_ref())?;
             done += 1;
+            progress.advance();
             Ok(())
         });
         if let Err(error) = result {
@@ -718,8 +761,22 @@ impl Backend for Windows {
             "Salinan belum terverifikasi, sumber dipertahankan",
         ))
     }
-    fn purge(&self, q: &Queue) -> mq::Result<()> {
-        mq::purge(&q.format)
+    fn keys(&self, q: &Queue, expected: u32) -> mq::Result<Vec<Key>> {
+        let mut cursor = mq::Cursor::open(&q.format)?;
+        let mut keys = Vec::new();
+        loop {
+            let rows = cursor.page(1000)?;
+            if keys.len() + rows.len() > expected as usize {
+                return Err(mq::Error::Invalid("Queue changed during review"));
+            }
+            let end = rows.len() < 1000;
+            keys.try_reserve(rows.len())
+                .map_err(|_| mq::Error::Invalid("Insufficient memory to review purge"))?;
+            keys.extend(rows.into_iter().map(|h| h.key));
+            if end {
+                return Ok(keys);
+            }
+        }
     }
     fn delete(&self, q: &Queue) -> mq::Result<()> {
         mq::delete(&q.format)
