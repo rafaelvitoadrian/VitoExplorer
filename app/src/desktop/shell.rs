@@ -398,6 +398,7 @@ impl Session {
                     (Fault::Denied, "Access denied"),
                     (Fault::DirectoryDown, "AD offline"),
                     (Fault::LostReceipt, "Lose move receipt"),
+                    (Fault::AbortCommit, "Abort TX commit"),
                 ] {
                     ui.selectable_value(&mut self.fault, fault, title);
                 }
@@ -414,6 +415,9 @@ impl Session {
             Fault::Denied => "Access denied for this server. Select Online to restore access.",
             Fault::DirectoryDown => {
                 "Directory unavailable. Try Queue → Open Queue by Name → test_orders with Private queue cleared."
+            }
+            Fault::AbortCommit => {
+                "Move transactional messages to this host. The coordinator aborts the entire selection before commit."
             }
             Fault::LostReceipt => {
                 "Move to this server to simulate a lost receipt. Inspect both copies before repeating."

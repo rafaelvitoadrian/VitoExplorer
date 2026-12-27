@@ -137,7 +137,7 @@ impl Session {
                     );
                 }
                 if *transactional {
-                    ui.label("Remote sends and copies are supported. Use a local connection for transactional receives and moves.");
+                    ui.label("For a transactional move, run VE on the destination and pull from the remote source using MSDTC. In the lab, choose the other server.");
                 }
                 if self.read_only {
                     ui.label("Clear Read-only on the connection to enable writes.");
@@ -566,12 +566,28 @@ impl Session {
                 if replay {
                     ui.label("The original stays in the journal or dead-letter queue. Select a local destination.");
                 }
+                let pull = *moving
+                    && self
+                        .queue
+                        .as_ref()
+                        .is_some_and(|q| q.remote_transactional == Some(true));
+                if pull {
+                    ui.label(if lab_mode() {"Simulated atomic pull. Select a transactional queue on the other lab server."} else {"MSDTC pull requires a local transactional destination. Both hosts need distributed transaction support."});
+                }
                 let available = self
                     .entries
                     .iter()
                     .map(|e| &e.queue)
                     .chain(self.other_destinations.iter())
                     .filter(|q| q.writable().is_ok() && self.queue.as_ref() != Some(*q))
+                    .filter(|q| {
+                        !pull
+                            || if lab_mode() {
+                                q.host != self.host && q.remote_transactional == Some(true)
+                            } else {
+                                q.host == "."
+                            }
+                    })
                     .collect::<Vec<_>>();
                 if self
                     .destination

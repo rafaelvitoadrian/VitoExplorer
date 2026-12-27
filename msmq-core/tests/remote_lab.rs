@@ -135,11 +135,11 @@ fn remote_writes_require_opt_in_and_matching_mode() {
 }
 
 #[test]
-fn remote_transactional_copy_allowed_but_no_destructive_receive() {
+fn remote_transactional_copy_allowed_but_no_standalone_destructive_receive() {
     let lab = Lab::default();
     let from = queue(&lab, 0, false, true);
     let to = queue(&lab, 1, true, true);
-    for action in [Action::Purge, Action::Delete, Action::Move(to.clone())] {
+    for action in [Action::Purge, Action::Delete] {
         assert!(prepare(&lab, request(&lab, &from, action)).is_err());
     }
     run(&lab, &from, Action::Copy(to.clone()));
@@ -194,4 +194,77 @@ fn known_public_path_survives_directory_outage_without_admin_or_alias_move() {
     );
     assert!(prepare(&lab, request(&lab, &direct, Action::Move(original.clone()))).is_err());
     assert_eq!(lab.count(&direct).unwrap(), 2);
+}
+
+#[test]
+fn distributed_pull_is_atomic_in_both_directions_and_preserves_payload() {
+    for private in [true, false] {
+        let lab = Lab::default();
+        let src = queue(&lab, 0, private, true);
+        let dst = queue(&lab, 1, !private, true);
+        run(
+            &lab,
+            &src,
+            Action::Send(Message {
+                body: "Pesan 日本".as_bytes().to_vec(),
+                extension: vec![1, 2],
+                ..Default::default()
+            }),
+        );
+        let before = lab.page(&src, 0, 5).unwrap();
+        let initial = lab.page(&dst, 0, 5).unwrap();
+        let items: Vec<_> = before.iter().map(|h| lab.read(&src, h).unwrap()).collect();
+        assert_eq!(before.len(), 2);
+        for fault in [Fault::AbortCommit, Fault::Offline, Fault::Denied] {
+            let plan = prepare(&lab, request(&lab, &src, Action::Move(dst.clone()))).unwrap();
+            lab.set_fault(&dst.host, fault).unwrap();
+            assert!(execute(&lab, plan, false).is_err());
+            lab.set_fault(&dst.host, Fault::Healthy).unwrap();
+            assert_eq!(lab.page(&src, 0, 5).unwrap(), before);
+            assert_eq!(lab.page(&dst, 0, 5).unwrap(), initial);
+        }
+        run(&lab, &src, Action::Move(dst.clone()));
+        assert_eq!(lab.count(&src).unwrap(), 0);
+        let rows = lab.page(&dst, 1, 5).unwrap();
+        assert_eq!(rows.len(), 2);
+        for (h, orig) in rows.iter().zip(items) {
+            let m = lab.read(&dst, h).unwrap();
+            assert_eq!(m.body, orig.body);
+            assert_eq!(m.extension, orig.extension);
+            assert_ne!(m.header.key.id, orig.header.key.id);
+        }
+    }
+}
+
+#[test]
+fn distributed_pull_quota_or_missing_second_message_never_partially_moves() {
+    let lab = Lab::default();
+    let src = queue(&lab, 0, true, true);
+    let dst = lab
+        .create(HOSTS[1], "test_pull_quota", false, true)
+        .unwrap();
+    let mut cfg = lab.settings(&dst).unwrap();
+    cfg.quota_kb = 1;
+    run(&lab, &dst, Action::Configure(cfg));
+    run(
+        &lab,
+        &src,
+        Action::Send(Message {
+            body: vec![1; 1024],
+            ..Default::default()
+        }),
+    );
+    for stale in [true, false] {
+        let mut r = request(&lab, &src, Action::Move(dst.clone()));
+        if stale {
+            r.selection[1].key.id = [255; 20];
+        }
+        let plan = prepare(&lab, r).unwrap();
+        assert!(execute(&lab, plan, false).is_err());
+        assert_eq!(lab.count(&src).unwrap(), 2);
+        assert_eq!(lab.count(&dst).unwrap(), 0);
+    }
+    for target in [queue(&lab, 0, false, true), queue(&lab, 1, false, false)] {
+        assert!(prepare(&lab, request(&lab, &src, Action::Move(target))).is_err());
+    }
 }

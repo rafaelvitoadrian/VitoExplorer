@@ -403,6 +403,18 @@ pub fn public_queues(host: &str) -> Result<Vec<String>> {
     }
     Ok(paths)
 }
+pub fn computer_name() -> Result<String> {
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    unsafe {
+        windows::Win32::System::WindowsProgramming::GetComputerNameW(
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )?;
+    }
+    decode(&buf)
+}
+
 pub fn format_name(path: &str) -> Result<String> {
     let mut buf = [0; 1024];
     let mut len = buf.len() as u32;
@@ -591,6 +603,45 @@ impl Transaction {
     pub fn begin() -> Result<Self> {
         Ok(Self(Some(unsafe { MQBeginTransaction()? })))
     }
+    /// A remote receive must be enlisted in an external DTC transaction.
+    /// Never substitute an internal transaction if the coordinator is unavailable.
+    pub fn distributed() -> Result<Self> {
+        use windows::{
+            Win32::System::DistributedTransactionCoordinator::{
+                DtcGetTransactionManager, ISOLATIONLEVEL_SERIALIZABLE, ITransactionDispenser,
+                XACTOPT,
+            },
+            core::{Interface, PCSTR},
+        };
+        let mut raw = ptr::null_mut();
+        // DTC returns an owned interface of the requested IID. The dispenser
+        // and options release their COM references on all return paths.
+        unsafe {
+            DtcGetTransactionManager(
+                PCSTR::null(),
+                PCSTR::null(),
+                &ITransactionDispenser::IID,
+                0,
+                0,
+                None,
+                &mut raw,
+            )?;
+            if raw.is_null() {
+                return Err(Error::Invalid(
+                    "MSDTC did not return a transaction dispenser",
+                ));
+            }
+            let dispenser = ITransactionDispenser::from_raw(raw);
+            let options = dispenser.GetOptionsObject()?;
+            options.SetOptions(&XACTOPT {
+                ulTimeout: 60_000,
+                ..Default::default()
+            })?;
+            let tx =
+                dispenser.BeginTransaction(None, ISOLATIONLEVEL_SERIALIZABLE.0, 0, &options)?;
+            Ok(Self(Some(tx)))
+        }
+    }
     pub fn commit(mut self) -> Result<()> {
         let tx = self.0.take().expect("active transaction");
         unsafe { tx.Commit(false, 0, 0) }.map_err(|e| Error::Uncertain(e.to_string()))
@@ -733,7 +784,11 @@ pub fn remove(format: &str, key: Key, tx: Option<&Transaction>) -> Result<()> {
     if id != key.id {
         return Err(Error::Invalid("ID pesan berubah"));
     }
-    lookup(&q, key, MQ_LOOKUP_RECEIVE_CURRENT, &mut f, tx)
+    lookup(&q, key, MQ_LOOKUP_RECEIVE_CURRENT, &mut f, tx)?;
+    if id != key.id {
+        return Err(Error::Invalid("Unexpected message ID on receive"));
+    }
+    Ok(())
 }
 pub fn send(format: &str, msg: &Message, tx: Option<&Transaction>) -> Result<[u8; 20]> {
     msg.validate()?;

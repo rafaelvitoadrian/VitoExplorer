@@ -264,6 +264,11 @@ impl Plan {
         {
             description.push_str("\nMSMQ may accept a remote send into an outgoing queue before it reaches the destination.");
         }
+        if self.source.transactional
+            && matches!(&r.action,Action::Move(q) if q.host!="." || r.queue.host!=".")
+        {
+            description.push_str("\nTransactional pull. The full selection commits together. If the commit result is uncertain, inspect both queues before retrying. No automatic retry.");
+        }
         if matches!(r.action, Action::DeleteQueue) {
             description.push_str("\nPesan yang tiba selama operasi juga dapat terhapus.")
         }
@@ -273,6 +278,14 @@ impl Plan {
 pub trait Backend {
     type Tx;
     fn begin(&self) -> mq::Result<Self::Tx>;
+    fn validate_pull(&self, _from: &Queue, _to: &Queue) -> mq::Result<()> {
+        Err(mq::Error::Invalid(
+            "This backend cannot coordinate a transactional pull",
+        ))
+    }
+    fn begin_pull(&self) -> mq::Result<Self::Tx> {
+        Err(mq::Error::Invalid("Distributed transaction unavailable"))
+    }
     fn commit(&self, tx: Self::Tx) -> mq::Result<()>;
     fn settings(&self, q: &Queue) -> mq::Result<Settings>;
     fn identity(&self, q: &Queue) -> mq::Result<String> {
@@ -421,13 +434,13 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
                 return Err(Error::Refused("Pilih queue tujuan berbeda"));
             }
             let info = b.settings(dest)?;
-            if matches!(request.action, Action::Move(_))
-                && (info.transactional != source.transactional
-                    || ((q.host != "." || dest.host != ".") && source.transactional))
-            {
-                return Err(Error::Refused(
-                    "Move requires matching transaction types and transactional move requires local queues",
-                ));
+            if matches!(request.action, Action::Move(_)) {
+                if info.transactional != source.transactional {
+                    return Err(Error::Refused("Move requires matching transaction types"));
+                }
+                if source.transactional && (q.host != "." || dest.host != ".") {
+                    b.validate_pull(q, dest)?;
+                }
             }
             Some(info)
         }
@@ -547,7 +560,13 @@ pub fn execute_with_progress<B: Backend>(
         .as_ref()
         .unwrap_or(&current.source)
         .transactional;
-    let tx = transactional.then(|| b.begin()).transpose()?;
+    let pulling =
+        transactional && matches!(&r.action, Action::Move(dest) if q.host!="." || dest.host!=".");
+    let tx = if pulling {
+        Some(b.begin_pull()?)
+    } else {
+        transactional.then(|| b.begin()).transpose()?
+    };
     if matches!(r.action, Action::Purge) {
         for (done, key) in current.purge_keys.into_iter().enumerate() {
             let result = progress
@@ -680,7 +699,36 @@ impl Backend for Windows {
         if q.host == "." || q.directory_queue() {
             return Ok(q.format.to_ascii_uppercase());
         }
+        if q.host.eq_ignore_ascii_case(&mq::computer_name()?)
+            && let Some((_, tail)) = q.name.split_once('\\')
+            && q.format
+                .eq_ignore_ascii_case(&format!("DIRECT=OS:{}", q.name))
+        {
+            return Ok(mq::format_name(&format!(r".\{tail}"))?.to_ascii_uppercase());
+        }
         mq::application_identity(&q.host, &q.format)
+    }
+    fn validate_pull(&self, from: &Queue, to: &Queue) -> mq::Result<()> {
+        // A remote send can commit to an outgoing queue before delivery.
+        // Enlist a remote RECEIVE and a genuinely local SEND instead.
+        if from.host == "." || to.host != "." {
+            return Err(mq::Error::Invalid(
+                "Run VE on the destination, open the remote source and move to a local transactional queue",
+            ));
+        }
+        let (host, tail) = to
+            .name
+            .split_once('\\')
+            .ok_or(mq::Error::Invalid("Missing local destination path"))?;
+        if !(host == "." || host.eq_ignore_ascii_case(&mq::computer_name()?))
+            || !mq::format_name(&format!(r".\{tail}"))?.eq_ignore_ascii_case(&to.format)
+        {
+            return Err(mq::Error::Invalid("Destination is not verified local"));
+        }
+        Ok(())
+    }
+    fn begin_pull(&self) -> mq::Result<Self::Tx> {
+        mq::Transaction::distributed()
     }
     fn begin(&self) -> mq::Result<Self::Tx> {
         mq::Transaction::begin()

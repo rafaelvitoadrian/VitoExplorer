@@ -431,3 +431,62 @@ fn simulated_remote_public_names_with_real_msmq_storage() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ and local MSDTC"]
+fn dtc_transactional_pull_commit_and_abort_through_computer_name() {
+    let _com = mq::Apartment::enter().unwrap();
+    let src = Fixture::new(true);
+    let dst = Fixture::new(true);
+    let host = mq::computer_name().unwrap();
+    let name = mq::path(&host, src.0.name.rsplit('\\').next().unwrap(), true).unwrap();
+    let remote = Queue {
+        host,
+        format: format!("DIRECT=OS:{name}"),
+        name,
+        read_only: false,
+        remote_transactional: Some(true),
+    };
+    let mut msg = Message {
+        body: "test_dtc 日本".as_bytes().to_vec(),
+        extension: vec![0, 2, 4],
+        ..Default::default()
+    };
+    msg.header.delivery = 1;
+    for _ in 0..2 {
+        src.run(vec![], Action::Send(msg.clone()));
+    }
+    let rows = src.rows();
+    assert_eq!(rows.len(), 2);
+    let plan = |from: &Queue, to: &Queue, selection| {
+        prepare(
+            &Windows,
+            Request {
+                queue: from.clone(),
+                selection,
+                action: Action::Move(to.clone()),
+            },
+        )
+    };
+    assert!(plan(&dst.0, &remote, rows.clone()).is_err());
+    assert!(plan(&remote, &src.0, rows.clone()).is_err());
+    let mut stale = rows.clone();
+    stale[1].key.id = [255; 20];
+    let abort = plan(&remote, &dst.0, stale).unwrap();
+    assert!(execute(&Windows, abort, false).is_err());
+    assert_eq!(
+        src.rows().iter().map(|h| h.key).collect::<Vec<_>>(),
+        rows.iter().map(|h| h.key).collect::<Vec<_>>()
+    );
+    assert!(dst.rows().is_empty());
+    let commit = plan(&remote, &dst.0, rows).unwrap();
+    execute(&Windows, commit, false).unwrap();
+    assert!(src.rows().is_empty());
+    let received = dst.rows();
+    assert_eq!(received.len(), 2);
+    for h in received {
+        let copy = Windows.read(&dst.0, &h).unwrap();
+        assert_eq!(copy.body, msg.body);
+        assert_eq!(copy.extension, msg.extension);
+    }
+}

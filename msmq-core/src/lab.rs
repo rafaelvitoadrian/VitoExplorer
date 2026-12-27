@@ -17,6 +17,7 @@ pub enum Fault {
     Denied,
     DirectoryDown,
     LostReceipt,
+    AbortCommit,
 }
 
 struct Store {
@@ -32,7 +33,12 @@ pub struct Lab {
     faults: [Cell<Fault>; 2],
     serial: Cell<u64>,
 }
-pub struct Transaction(RefCell<Vec<(Queue, Message)>>);
+#[derive(Default)]
+pub struct Transaction {
+    sends: RefCell<Vec<(Queue, Message)>>,
+    receives: RefCell<Vec<(Queue, Key)>>,
+    pull: bool,
+}
 
 impl Default for Lab {
     fn default() -> Self {
@@ -222,10 +228,64 @@ impl Lab {
 impl Backend for Lab {
     type Tx = Transaction;
     fn begin(&self) -> Result<Transaction> {
-        Ok(Transaction(RefCell::default()))
+        Ok(Transaction::default())
+    }
+    fn validate_pull(&self, from: &Queue, to: &Queue) -> Result<()> {
+        if from.host.eq_ignore_ascii_case(&to.host) {
+            return Err(Error::Invalid(
+                "Choose the other lab host for a transactional pull",
+            ));
+        }
+        Ok(())
+    }
+    fn begin_pull(&self) -> Result<Transaction> {
+        Ok(Transaction {
+            pull: true,
+            ..Default::default()
+        })
     }
     fn commit(&self, tx: Transaction) -> Result<()> {
-        self.insert(tx.0.into_inner())
+        let sends = tx.sends.into_inner();
+        let receives = tx.receives.into_inner();
+        if !tx.pull {
+            return self.insert(sends);
+        }
+        if sends.len() != receives.len() {
+            return Err(Error::Invalid("Unpaired lab transaction"));
+        }
+        // Validate all participants first. The worker holds the lab lock
+        // across this entire method. No side effects can escape on failure.
+        let mut removals = BTreeMap::<String, std::collections::HashSet<Key>>::new();
+        for (q, key) in receives {
+            let format = self.visit(&q, |s| {
+                if !s.messages.iter().any(|m| m.header.key == key) {
+                    return Err(Error::Invalid("Message changed before commit"));
+                }
+                Ok(s.queue.format.clone())
+            })?;
+            if !removals.entry(format).or_default().insert(key) {
+                return Err(Error::Invalid("Duplicate receive"));
+            }
+        }
+        for (q, _) in &sends {
+            if self.current_fault(&q.host)? == Fault::AbortCommit {
+                return Err(Error::Invalid(
+                    "Lab coordinator aborted before commit. Neither queue changed.",
+                ));
+            }
+        }
+        self.insert(sends)?;
+        let mut stores = self.stores.borrow_mut();
+        for (format, keys) in removals {
+            let s = stores.get_mut(&format).expect("validated lab participant");
+            s.messages.retain(|m| !keys.contains(&m.header.key));
+            s.bytes = s
+                .messages
+                .iter()
+                .map(|m| m.body.len() + m.extension.len())
+                .sum();
+        }
+        Ok(())
     }
     fn settings(&self, q: &Queue) -> Result<Settings> {
         self.visit(q, |s| {
@@ -280,17 +340,21 @@ impl Backend for Lab {
             .as_secs() as u32;
         msg.header.arrived = msg.header.sent;
         if let Some(tx) = tx {
-            tx.0.borrow_mut().push((q.clone(), msg));
+            tx.sends.borrow_mut().push((q.clone(), msg));
         } else {
             self.insert(vec![(q.clone(), msg)])?;
         }
         Ok(id)
     }
     fn remove(&self, q: &Queue, key: Key, tx: Option<&Transaction>) -> Result<()> {
-        if tx.is_some() {
-            return Err(Error::Invalid(
-                "Transactional remote receive requires a local connection",
-            ));
+        if let Some(tx) = tx {
+            if !tx.pull || !self.settings(q)?.transactional {
+                return Err(Error::Invalid(
+                    "Remote receive requires a transactional pull",
+                ));
+            }
+            tx.receives.borrow_mut().push((q.clone(), key));
+            return Ok(());
         }
         self.visit(q, |s| {
             let index = s

@@ -55,7 +55,8 @@ jobs:
           $result = Install-WindowsFeature MSMQ-Server
           if (!$result.Success -or $result.RestartNeeded -eq 'Yes') { throw "MSMQ requires a prepared runner" }
           Start-Service MSMQ
-          Get-Service MSMQ
+          Start-Service MSDTC
+          Get-Service MSMQ,MSDTC
       - run: cargo test --locked -p msmq-sys --test live -- --ignored --test-threads=1 --nocapture
       - run: cargo test --locked -p msmq-core --test windows_queues -- --ignored --test-threads=1 --nocapture
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings

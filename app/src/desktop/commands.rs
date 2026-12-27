@@ -67,7 +67,7 @@ impl Session {
             Bulk => self.can_write() && (sel || self.clipboard.as_ref().is_some_and(|t| !t.cut)),
             Paste => self.can_write() && self.clipboard.is_some(),
             Compose | Load | ImportCsv | ImportBody => self.can_write(),
-            Delete | MoveTo | Cut => {
+            Delete | Cut => {
                 self.can_write()
                     && sel
                     && self
