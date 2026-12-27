@@ -24,6 +24,7 @@ pub struct Entry {
     pub error: String,
 }
 pub enum Job {
+    Private(Box<msmq_core::admin::Request>),
     Refresh(String, bool, BTreeMap<String, bool>, Vec<(String, bool)>),
     OpenNamed(String, String, bool, BTreeMap<String, bool>),
     Page(Queue, usize, View),
@@ -75,6 +76,8 @@ pub struct SearchResults {
     pub cancelled: bool,
 }
 pub enum Update {
+    Private(Box<msmq_core::admin::Snapshot>),
+    PrivateChanged(String),
     Schema(Vec<SchemaRow>),
     Project(Vec<String>),
     Opened(Entry, String, bool),
@@ -116,13 +119,16 @@ impl Worker {
             };
             let mut pages = Pages::default();
             for (job, progress, read_only) in requests {
-                let reply = if simulation {
+                let reply = if let Job::Private(r) = &job
+                    && !simulation
+                {
+                    crate::host::call(r, read_only).map(|reply| private_update(r, reply))
+                } else if simulation {
                     let lab = SIMULATION.lock().expect("lab worker");
-                    simulate(&lab, job, &progress, read_only)
+                    simulate(&lab, job, &progress, read_only).map_err(|e| e.to_string())
                 } else {
-                    process(job, &mut pages, &progress, read_only)
-                }
-                .map_err(|e| e.to_string());
+                    process(job, &mut pages, &progress, read_only).map_err(|e| e.to_string())
+                };
                 if let Err(ref e) = reply {
                     tracing::warn!(error=%e,"MSMQ operation failed");
                 }
@@ -958,6 +964,12 @@ fn lab_entry(
     }
 }
 
+fn private_update(r: &msmq_core::admin::Request, reply: msmq_core::admin::Reply) -> Update {
+    match reply {
+        msmq_core::admin::Reply::State(state) => Update::Private(state),
+        msmq_core::admin::Reply::Done => Update::PrivateChanged(r.leaf.clone()),
+    }
+}
 fn simulate(
     lab: &Lab,
     job: Job,
@@ -966,6 +978,7 @@ fn simulate(
 ) -> msmq_core::Result<Update> {
     use msmq_core::Error;
     Ok(match job {
+        Job::Private(r) => private_update(&r, msmq_core::admin::handle(lab, &r, read_only)?),
         Job::Fault(host, fault) => {
             lab.set_fault(&host, fault)?;
             Update::Changed(format!("Simulation · {host} · {fault:?}"))

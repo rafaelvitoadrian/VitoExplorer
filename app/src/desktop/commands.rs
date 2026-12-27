@@ -176,6 +176,9 @@ impl Session {
                 private: self.group.as_deref() != Some("Public"),
             });
         }
+        if self.host != "." && item(ui, "Private Queue Administration…", "", true) {
+            self.dialog = Some(Dialog::Private(Box::new(private::Panel::open(q.as_ref()))));
+        }
         if item(ui, "New Queue…", "Ctrl+Q", !self.read_only) {
             self.new_queue(self.group.as_deref() != Some("Public"))
         }

@@ -490,3 +490,93 @@ fn dtc_transactional_pull_commit_and_abort_through_computer_name() {
         assert_eq!(copy.extension, msg.extension);
     }
 }
+
+#[test]
+#[ignore = "requires portable EXE and Windows MSMQ"]
+fn private_owner_stdio_roundtrip_on_disposable_queue() {
+    use msmq_core::admin::{Change, Operation, Reply, Request as Admin};
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let _com = mq::Apartment::enter().unwrap();
+    let exe = std::env::var("VE_TEST_PORTABLE").expect("set VE_TEST_PORTABLE to the portable EXE");
+    let host = mq::computer_name().unwrap();
+    let leaf = format!(
+        "test_ve_owner_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let path = mq::path(".", &leaf, true).unwrap();
+    assert!(
+        mq::format_name(&path).is_err() || mq::settings(&mq::format_name(&path).unwrap()).is_err()
+    );
+    let call = |operation| {
+        let r = Admin {
+            host: host.clone(),
+            leaf: leaf.clone(),
+            operation,
+        };
+        let mut child = Command::new(&exe)
+            .arg("--private-admin-stdio")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        writeln!(input, "{}", serde_json::to_string(&r).unwrap()).unwrap();
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Result<Reply, String>>(&output.stdout).unwrap()
+    };
+    let result = call(Operation::Create {
+        transactional: true,
+    });
+    result.unwrap();
+    struct Cleanup(Option<String>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(format) = &self.0 {
+                let _ = mq::delete(format);
+            }
+        }
+    }
+    let mut guard = Cleanup(Some(mq::format_name(&path).unwrap()));
+    let inspect = || {
+        let Reply::State(s) = call(Operation::Inspect { acl: true }).unwrap() else {
+            panic!("no state")
+        };
+        assert!(s.dacl.as_deref().is_some_and(|d| d.starts_with("D:")));
+        assert!(s.settings.transactional);
+        assert_eq!(s.count, 0);
+        s
+    };
+    let before = inspect();
+    let mut settings = before.settings.clone();
+    settings.label = "test_owner 日本".into();
+    call(Operation::Apply {
+        expected: before.clone(),
+        change: Change::Configure(settings.clone()),
+    })
+    .unwrap();
+    assert!(
+        call(Operation::Apply {
+            expected: before,
+            change: Change::Delete
+        })
+        .is_err()
+    );
+    let updated = inspect();
+    assert_eq!(updated.settings.label, settings.label);
+    call(Operation::Apply {
+        expected: updated,
+        change: Change::Delete,
+    })
+    .unwrap();
+    let format = guard.0.take().unwrap();
+    assert!(mq::settings(&format).is_err());
+}

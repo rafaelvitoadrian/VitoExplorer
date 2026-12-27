@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod admin;
 pub mod archive;
 pub mod backup;
 pub mod bulk;

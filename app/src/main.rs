@@ -7,6 +7,8 @@ fn main() {
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod host;
+#[cfg(windows)]
 fn main() -> eframe::Result<()> {
     use windows::{
         Win32::{
@@ -25,6 +27,9 @@ fn main() -> eframe::Result<()> {
     // delay-load helper resolves the same module during normal operation.
     let runtime = unsafe { LoadLibraryExW(w!("mqrt.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
     let check_only = std::env::args_os().any(|arg| arg == "--check-msmq");
+    if std::env::args_os().any(|a| a == "--private-admin-stdio") {
+        std::process::exit(if runtime.is_ok() { host::serve() } else { 2 });
+    }
     if runtime.is_err() {
         if !check_only {
             let choice = unsafe {

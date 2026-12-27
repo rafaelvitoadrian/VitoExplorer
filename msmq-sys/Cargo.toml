@@ -12,5 +12,5 @@ serde.workspace = true
 windows = { version = "0.62.2", features = [
  "Win32_System_MessageQueuing", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage",
  "Win32_System_Variant", "Win32_System_IO", "Win32_Security", "Win32_Security_Authorization",
- "Win32_System_DistributedTransactionCoordinator", "Win32_System_WindowsProgramming",
+ "Win32_System_DistributedTransactionCoordinator", "Win32_System_WindowsProgramming", "Win32_System_SystemInformation",
 ] }

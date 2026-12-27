@@ -947,6 +947,37 @@ pub fn publish_backup(from: &std::path::Path, to: &std::path::Path) -> Result<()
     Ok(())
 }
 
+pub fn computer_dns_name() -> Result<String> {
+    use windows::Win32::System::SystemInformation::{
+        ComputerNameDnsFullyQualified, GetComputerNameExW,
+    };
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    unsafe {
+        GetComputerNameExW(
+            ComputerNameDnsFullyQualified,
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )?;
+    }
+    decode(&buf)
+}
+
+pub fn private_instance(format: &str) -> Result<String> {
+    let mut props = Props::new([(PROPID_Q_INSTANCE, null())]);
+    unsafe {
+        MQGetQueueProperties(&wide(format)?, &mut props.queue())?;
+    }
+    props.check()?;
+    // The pointer is owned by props until MQFreeMemory on drop.
+    let id = unsafe { props.get(PROPID_Q_INSTANCE, VT_CLSID)?.puuid.as_ref() }
+        .filter(|v| **v != windows::core::GUID::zeroed())
+        .ok_or(Error::Invalid(
+            "Private queue has no verifiable instance ID",
+        ))?;
+    Ok(format!("{id:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

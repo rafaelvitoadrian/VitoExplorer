@@ -3,6 +3,7 @@ mod commands;
 mod dialogs;
 mod look;
 mod messages;
+mod private;
 mod shell;
 mod windows;
 mod worker;
@@ -124,6 +125,7 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    Private(Box<private::Panel>),
     Schema(Vec<SchemaRow>),
     Balance(Vec<Queue>),
     Folder(String, String),
@@ -361,6 +363,19 @@ impl Session {
             }
             self.searching = false;
             match reply {
+                Ok(Update::Private(state)) => {
+                    self.dialog = Some(Dialog::Private(Box::new(private::Panel::edit(state))));
+                }
+                Ok(Update::PrivateChanged(leaf)) => {
+                    let name = mq::path(&self.host, &leaf, true).expect("validated private path");
+                    let format = format!("DIRECT=OS:{name}");
+                    self.remote_modes
+                        .retain(|key, _| !key.eq_ignore_ascii_case(&format));
+                    self.protect();
+                    self.status = format!(
+                        "Private queue operation completed on {name}. Check the queue again before writing."
+                    );
+                }
                 Ok(Update::Schema(rows)) => self.dialog = Some(Dialog::Schema(rows)),
                 Ok(Update::Remote(queue, transactional, count)) => {
                     let enable = queue.remote_transactional == Some(transactional);

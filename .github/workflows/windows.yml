@@ -58,7 +58,11 @@ jobs:
           Start-Service MSDTC
           Get-Service MSMQ,MSDTC
       - run: cargo test --locked -p msmq-sys --test live -- --ignored --test-threads=1 --nocapture
-      - run: cargo test --locked -p msmq-core --test windows_queues -- --ignored --test-threads=1 --nocapture
+      - name: Test MSMQ operations, MSDTC pulls and private owner process
+        shell: pwsh
+        run: |
+          $env:VE_TEST_PORTABLE = (Resolve-Path 'dist\VitoExplorer.exe').Path
+          cargo test --locked -p msmq-core --test windows_queues -- --ignored --test-threads=1 --nocapture
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - name: Smoke-test the standalone EXE

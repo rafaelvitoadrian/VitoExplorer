@@ -62,6 +62,9 @@ impl Session {
         let mut follow = None;
         let mut caption = "Continue";
         match dialog {
+            Dialog::Private(panel) => {
+                (proceed, caption) = panel.fields(ui, &self.host, self.read_only);
+            }
             Dialog::Schema(rows) => {
                 ui.heading("Review Queue Definitions");
                 for row in rows.iter_mut() {
@@ -133,7 +136,7 @@ impl Session {
                     ui.label("Public queue · Directory properties and permissions available subject to access rights.");
                 } else {
                     ui.label(
-                        "Direct connection · Manage queue settings and permissions on the host.",
+                        "Direct connection · Use Queue → Private Queue Administration for private queue settings and permissions.",
                     );
                 }
                 if *transactional {
@@ -717,7 +720,7 @@ impl Session {
                 if self.host == "." {
                     ui.checkbox(private, "Private (clear for public / AD)");
                 } else {
-                    ui.label("Public queue in Active Directory");
+                    ui.label("Public queue in Active Directory. For private queues, use Queue → Private Queue Administration.");
                 }
                 ui.checkbox(tx, "Transactional");
                 proceed = mq::path(&self.host, label, *private).is_ok() && !self.read_only;
@@ -813,6 +816,7 @@ impl Session {
             return;
         }
         match dialog {
+            Dialog::Private(panel) => panel.accept(self),
             Dialog::Outgoing(q, status) => {
                 let pause = !status.state.eq_ignore_ascii_case("ONHOLD");
                 self.dispatch(Job::SetOutgoing(q, status, pause));

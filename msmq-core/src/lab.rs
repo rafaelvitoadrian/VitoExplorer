@@ -21,6 +21,7 @@ pub enum Fault {
 }
 
 struct Store {
+    instance: u64,
     queue: Queue,
     properties: Settings,
     acl: String,
@@ -131,6 +132,7 @@ impl Lab {
         stores.insert(
             queue.format.clone(),
             Store {
+                instance: id,
                 queue: queue.clone(),
                 properties: Settings {
                     transactional,
@@ -401,5 +403,17 @@ impl Backend for Lab {
             s.properties = settings.clone();
             Ok(())
         })
+    }
+}
+
+impl crate::admin::PrivateHost for Lab {
+    fn local_private(&self, host: &str, leaf: &str) -> Result<(Queue, String)> {
+        let (q, _, _) = self.open_named(host, leaf, true)?;
+        let id = self.visit(&q, |s| Ok(s.instance.to_string()))?;
+        Ok((q, id))
+    }
+    fn create_local(&self, host: &str, leaf: &str, tx: bool) -> Result<()> {
+        self.create(host, leaf, true, tx)?;
+        Ok(())
     }
 }
