@@ -69,10 +69,13 @@ use std::{
 };
 use worker::*;
 
+// Select the backend before starting any workers. It cannot change mid-session.
+static LAB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub fn enable_lab() {
+    LAB.set(true).expect("worker mode already chosen");
+}
 pub fn lab_mode() -> bool {
-    static LAB: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::args_os().any(|a| a == "--remote-lab"));
-    *LAB
+    *LAB.get().unwrap_or(&false)
 }
 
 pub fn run() -> eframe::Result<()> {

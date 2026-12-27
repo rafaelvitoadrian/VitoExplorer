@@ -81,6 +81,22 @@ impl eframe::App for Desktop {
                 );
             }
         }
+        // Wait for the same asynchronous inventory the user sees. With a
+        // broken worker the CI timeout must fail instead of accepting a blank UI.
+        if smoke
+            && lab_mode()
+            && !self.windows.iter().all(|(_, app)| {
+                app.sessions.len() == 2
+                    && app.sessions.iter().all(|s| {
+                        s.read_only
+                            && s.entries.len() == 4
+                            && s.entries.iter().all(|e| matches!(e.stats, Some((1, _))))
+                    })
+            })
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
         if smoke {
             assert!(
                 smoke_child_drawn,

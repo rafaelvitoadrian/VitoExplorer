@@ -168,3 +168,30 @@ fn transactional_restore_rolls_back_when_second_body_exceeds_quota() {
     run(&lab, &q, Action::Send(msg));
     assert_eq!(lab.count(&q).unwrap(), 1);
 }
+
+#[test]
+fn known_public_path_survives_directory_outage_without_admin_or_alias_move() {
+    let lab = Lab::default();
+    let original = queue(&lab, 1, false, false);
+    lab.set_fault(&original.host, Fault::DirectoryDown).unwrap();
+    assert!(lab.settings(&original).is_err());
+    let (direct, count, _) = lab
+        .open_named(&original.host, "TEST_ORDERS", false)
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(direct.format, r"DIRECT=OS:VE-WEST\test_orders");
+    assert!(
+        lab.open_named(&original.host, "test_missing", false)
+            .is_err()
+    );
+    assert!(prepare(&lab, request(&lab, &direct, Action::DeleteQueue)).is_err());
+    run(&lab, &direct, Action::Send(Message::default()));
+    lab.set_fault(&original.host, Fault::Healthy).unwrap();
+    assert_eq!(lab.count(&original).unwrap(), 2);
+    assert_eq!(
+        lab.identity(&direct).unwrap(),
+        lab.identity(&original).unwrap()
+    );
+    assert!(prepare(&lab, request(&lab, &direct, Action::Move(original.clone()))).is_err());
+    assert_eq!(lab.count(&direct).unwrap(), 2);
+}

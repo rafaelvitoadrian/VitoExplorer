@@ -73,6 +73,9 @@ impl Lab {
             .map(|i| &self.faults[i])
             .ok_or(Error::Invalid("Choose VE-EAST or VE-WEST"))
     }
+    pub fn current_fault(&self, host: &str) -> Result<Fault> {
+        Ok(self.fault(host)?.get())
+    }
     pub fn set_fault(&self, host: &str, fault: Fault) -> Result<()> {
         self.fault(host)?.set(fault);
         Ok(())
@@ -148,13 +151,33 @@ impl Lab {
             .map(|s| (s.queue.clone(), s.messages.len() as u32, s.bytes as u32))
             .collect())
     }
+    // A known public pathname can still be addressed directly when the
+    // directory is offline. Both forms point to the very same message store.
+    pub fn open_named(&self, host: &str, leaf: &str, private: bool) -> Result<(Queue, u32, u32)> {
+        self.check(host, false)?;
+        let name = mq::path(host, leaf, private)?;
+        let stores = self.stores.borrow();
+        let store = stores
+            .values()
+            .find(|s| s.queue.name.eq_ignore_ascii_case(&name))
+            .ok_or(Error::Invalid("Unknown lab queue"))?;
+        let mut q = store.queue.clone();
+        if !private && self.fault(host)?.get() == Fault::DirectoryDown {
+            q.format = format!("DIRECT=OS:{}", q.name);
+        }
+        Ok((q, store.messages.len() as u32, store.bytes as u32))
+    }
     fn visit<T>(&self, q: &Queue, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
         self.check(&q.host, q.directory_queue())?;
         let mut stores = self.stores.borrow_mut();
+        let direct = q
+            .format
+            .eq_ignore_ascii_case(&format!("DIRECT=OS:{}", q.name));
         let store = stores
-            .get_mut(&q.format)
-            .filter(|s| {
-                s.queue.name.eq_ignore_ascii_case(&q.name)
+            .values_mut()
+            .find(|s| {
+                (direct || s.queue.format.eq_ignore_ascii_case(&q.format))
+                    && s.queue.name.eq_ignore_ascii_case(&q.name)
                     && s.queue.host.eq_ignore_ascii_case(&q.host)
             })
             .ok_or(Error::Invalid(
@@ -176,7 +199,7 @@ impl Lab {
         // Validate the entire transaction before publishing any of its messages.
         let mut sizes = BTreeMap::new();
         for (q, m) in &batch {
-            let bytes = sizes.entry(&q.format).or_insert(0usize);
+            let bytes = sizes.entry(self.identity(q)?).or_insert(0usize);
             *bytes += m.body.len() + m.extension.len();
             self.visit(q, |s| {
                 if s.bytes + *bytes > (s.properties.quota_kb as usize * 1024).min(32 * 1024 * 1024)
@@ -213,6 +236,9 @@ impl Backend for Lab {
             }
             Ok(s.properties.clone())
         })
+    }
+    fn identity(&self, q: &Queue) -> Result<String> {
+        self.visit(q, |s| Ok(s.queue.format.to_ascii_uppercase()))
     }
     fn count(&self, q: &Queue) -> Result<u32> {
         self.visit(q, |s| Ok(s.messages.len() as u32))
@@ -299,7 +325,8 @@ impl Backend for Lab {
     }
     fn delete(&self, q: &Queue) -> Result<()> {
         self.settings(q)?;
-        self.stores.borrow_mut().remove(&q.format);
+        let key = self.visit(q, |s| Ok(s.queue.format.clone()))?;
+        self.stores.borrow_mut().remove(&key);
         Ok(())
     }
     fn configure(&self, q: &Queue, settings: &Settings) -> Result<()> {

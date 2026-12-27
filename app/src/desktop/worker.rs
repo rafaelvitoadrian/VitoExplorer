@@ -932,32 +932,30 @@ fn common(
     })
 }
 
-fn inventory(
-    lab: &Lab,
-    host: &str,
+// Lab windows share the same simulated servers. Never wait on the worker
+// lock from a viewport, including during a long bulk operation.
+pub(super) fn current_fault(host: &str) -> Option<Fault> {
+    LazyLock::get(&SIMULATION)?
+        .try_lock()
+        .ok()?
+        .current_fault(host)
+        .ok()
+}
+
+fn lab_entry(
+    (mut queue, count, size): (Queue, u32, u32),
+    private: bool,
     read_only: bool,
     modes: &BTreeMap<String, bool>,
-) -> (Vec<Entry>, String) {
-    let mut entries = vec![];
-    let mut errors = vec![];
-    for (private, group) in [(true, "Private"), (false, "Public")] {
-        match lab.list(host, private) {
-            Ok(list) => {
-                for (mut queue, count, size) in list {
-                    queue.read_only = read_only;
-                    queue.remote_transactional = modes.get(&queue.format).copied();
-                    entries.push(Entry {
-                        group,
-                        queue,
-                        stats: Some((count, size)),
-                        error: String::new(),
-                    });
-                }
-            }
-            Err(error) => errors.push(format!("{group}: {error}")),
-        }
+) -> Entry {
+    queue.read_only = read_only;
+    queue.remote_transactional = modes.get(&queue.format).copied();
+    Entry {
+        group: if private { "Private" } else { "Public" },
+        queue,
+        stats: Some((count, size)),
+        error: String::new(),
     }
-    (entries, errors.join("  "))
 }
 
 fn simulate(
@@ -972,9 +970,26 @@ fn simulate(
             lab.set_fault(&host, fault)?;
             Update::Changed(format!("Simulation · {host} · {fault:?}"))
         }
-        Job::Refresh(host, _, modes, _) => {
-            let (entries, errors) = inventory(lab, &host, read_only, &modes);
-            Update::Tree(entries, errors)
+        Job::Refresh(host, _, modes, named) => {
+            let mut entries = vec![];
+            let mut errors = vec![];
+            for (private, group) in [(true, "Private"), (false, "Public")] {
+                match lab.list(&host, private) {
+                    Ok(list) => entries.extend(
+                        list.into_iter()
+                            .map(|item| lab_entry(item, private, read_only, &modes)),
+                    ),
+                    Err(error) => {
+                        errors.push(format!("{group}: {error}"));
+                        for (leaf, _) in named.iter().filter(|(_, p)| *p == private) {
+                            if let Ok(item) = lab.open_named(&host, leaf, private) {
+                                entries.push(lab_entry(item, private, read_only, &modes));
+                            }
+                        }
+                    }
+                }
+            }
+            Update::Tree(entries, errors.join("  "))
         }
         Job::ReadViews(_) => Update::Views(Library::default()),
         Job::WriteViews(_, db) => {
@@ -982,12 +997,12 @@ fn simulate(
             Update::Views(db)
         }
         Job::OpenNamed(host, leaf, private, modes) => {
-            let name = mq::path(&host, &leaf, private)?;
-            let (rows, _) = inventory(lab, &host, read_only, &modes);
-            let found = rows
-                .into_iter()
-                .find(|e| e.queue.name.eq_ignore_ascii_case(&name))
-                .ok_or(Error::Refused("Queue missing or inaccessible in lab"))?;
+            let found = lab_entry(
+                lab.open_named(&host, &leaf, private)?,
+                private,
+                read_only,
+                &modes,
+            );
             Update::Opened(found, leaf, private)
         }
         Job::Create(path, transactional) => {
@@ -1037,4 +1052,117 @@ fn simulate(
         }
         other => return common(lab, other, progress, read_only),
     })
+}
+
+#[cfg(test)]
+mod lab_tests {
+    use super::*;
+    use msmq_core::lab::HOSTS;
+
+    #[test]
+    fn worker_inventory_inspection_review_and_apply_use_simulated_queues_only() {
+        let lab = Lab::default();
+        let dispatch = |job, ro| simulate(&lab, job, &Progress::default(), ro);
+        let refresh = |index: usize, ro| {
+            let Update::Tree(entries, errors) = dispatch(
+                Job::Refresh(HOSTS[index].into(), ro, BTreeMap::new(), vec![]),
+                ro,
+            )
+            .unwrap() else {
+                panic!("missing inventory")
+            };
+            assert!(errors.is_empty());
+            assert_eq!(entries.len(), 4);
+            assert!(
+                entries
+                    .iter()
+                    .all(|e| e.queue.read_only == ro && e.queue.remote_transactional.is_none())
+            );
+            entries
+        };
+        let read_only = refresh(0, true);
+        assert!(dispatch(Job::Create(r"VE-EAST\test_no".into(), false), true).is_err());
+        assert!(
+            dispatch(
+                Job::Review(Request {
+                    queue: read_only[0].queue.clone(),
+                    selection: vec![],
+                    action: Action::Purge
+                }),
+                true
+            )
+            .is_err()
+        );
+        let checked = |i, leaf: &str| {
+            let q = refresh(i, false)
+                .into_iter()
+                .find(|e| e.queue.name.ends_with(leaf))
+                .unwrap()
+                .queue;
+            let Update::Remote(mut q, tx, count) = dispatch(Job::Inspect(q), false).unwrap() else {
+                panic!("missing check")
+            };
+            assert_eq!(count, 1);
+            assert!(!tx && q.writable().is_err());
+            q.remote_transactional = Some(tx);
+            q
+        };
+        let from = checked(0, "test_orders");
+        let to = checked(1, "test_inbox");
+        let Update::Rows(rows, 0, _, Some(false)) =
+            dispatch(Job::Page(from.clone(), 0, View::default()), false).unwrap()
+        else {
+            panic!("missing page")
+        };
+        let Update::Review(plan) = dispatch(
+            Job::Review(Request {
+                queue: from.clone(),
+                selection: rows,
+                action: Action::Move(to.clone()),
+            }),
+            false,
+        )
+        .unwrap() else {
+            panic!("missing plan")
+        };
+        assert!(dispatch(Job::Apply(*plan.clone()), true).is_err());
+        assert_eq!(lab.count(&from).unwrap(), 1);
+        assert!(matches!(
+            dispatch(Job::Apply(*plan), false),
+            Ok(Update::Changed(_))
+        ));
+        assert_eq!(lab.count(&from).unwrap(), 0);
+        assert_eq!(lab.count(&to).unwrap(), 2);
+        assert!(dispatch(Job::LoadProject, false).is_err());
+        assert!(dispatch(Job::Create(r"REALHOST\test_no".into(), false), false).is_err());
+    }
+
+    #[test]
+    fn named_public_fallback_survives_refresh_without_inheriting_write_access() {
+        let lab = Lab::default();
+        let host = HOSTS[0].to_owned();
+        let leaf = "test_orders".to_owned();
+        let mut modes = BTreeMap::new();
+        modes.insert(lab.open_named(&host, &leaf, false).unwrap().0.format, false);
+        let dispatch = |job| simulate(&lab, job, &Progress::default(), false).unwrap();
+        dispatch(Job::Fault(host.clone(), Fault::DirectoryDown));
+        let Update::Opened(entry, _, _) = dispatch(Job::OpenNamed(
+            host.clone(),
+            leaf.clone(),
+            false,
+            modes.clone(),
+        )) else {
+            panic!("missing named queue")
+        };
+        assert!(!entry.queue.directory_queue());
+        assert!(entry.queue.writable().is_err());
+        let Update::Tree(entries, errors) =
+            dispatch(Job::Refresh(host, false, modes, vec![(leaf, false)]))
+        else {
+            panic!("missing tree")
+        };
+        assert!(errors.contains("Public:"));
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().any(|e| e.queue == entry.queue));
+    }
 }

@@ -295,7 +295,18 @@ impl App {
         });
         for s in &mut self.sessions {
             s.drop_zones.clear();
-            s.poll()
+            s.poll();
+            if lab_mode()
+                && !s.busy
+                && s.dialog.is_none()
+                && let Some(fault) = worker::current_fault(&s.host)
+                && s.fault != fault
+            {
+                s.fault = fault;
+                s.reset();
+                s.reload_after_refresh = true;
+                s.refresh();
+            }
         }
         if let Some(hosts) = self.sessions[self.active].project.take() {
             for host in hosts {
@@ -395,13 +406,20 @@ impl Session {
                 }
             });
         });
-        ui.label(match self.fault {
-                    Fault::Healthy=>"Try test_orders → test_inbox. Clear Read-only, then right-click each queue → Check Remote Queue → Enable writes.",
-                    Fault::Offline=>"Server unreachable. Select Online to reconnect.",
-                    Fault::Denied=>"Access denied for this server. Select Online to restore access.",
-                    Fault::DirectoryDown=>"Public discovery is unavailable. Private queues remain accessible.",
-                    Fault::LostReceipt=>"Move to this server to simulate a lost receipt. Inspect both copies before repeating.",
-                });
+        let hint = match self.fault {
+            Fault::Healthy => {
+                "Try test_orders → test_inbox. Clear Read-only, then right-click each queue → Check Remote Queue → Enable writes."
+            }
+            Fault::Offline => "Server unreachable. Select Online to reconnect.",
+            Fault::Denied => "Access denied for this server. Select Online to restore access.",
+            Fault::DirectoryDown => {
+                "Directory unavailable. Try Queue → Open Queue by Name → test_orders with Private queue cleared."
+            }
+            Fault::LostReceipt => {
+                "Move to this server to simulate a lost receipt. Inspect both copies before repeating."
+            }
+        };
+        ui.label(hint);
     }
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
@@ -543,7 +561,16 @@ impl Session {
                     }
                     let q = e.queue.clone();
                     let cnt = e.stats.map_or("?".into(), |v| v.0.to_string());
-                    let text = RichText::new(format!("{} ({cnt})", short(&q)));
+                    let access = if q.host != "." && matches!(group, "Private" | "Public") {
+                        match q.remote_transactional {
+                            Some(true) if !q.read_only => " · Write (TX)",
+                            Some(false) if !q.read_only => " · Write",
+                            _ => " · Read",
+                        }
+                    } else {
+                        ""
+                    };
+                    let text = RichText::new(format!("{} ({cnt}){access}", short(&q)));
                     let text = if self.changed.contains(&q.format)
                         && self.last_refresh.elapsed().as_secs() < 2
                     {
@@ -663,7 +690,7 @@ impl Session {
                     ui,
                     Icon::Save,
                     "Export queue list to CSV",
-                    !self.entries.is_empty(),
+                    !lab_mode() && !self.entries.is_empty(),
                 ) {
                     self.dispatch(Job::ExportQueues(self.filtered_queues()))
                 }

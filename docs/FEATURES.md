@@ -461,7 +461,13 @@ Uji tambahan setelah tag v0.7.0 memakai Bulk Paste dari msmq-core untuk mengirim
 
 Sumber kebutuhan P0 dan P1 berupa permintaan pengguna untuk mereplikasi operasi remote tanpa domain. Remote Queue Lab adalah sarana uji VE. Nama menu dan perilaku lab merupakan desain VE.
 
-- [x] Tujuh tes simulasi di `msmq-core/tests/remote_lab.rs` lulus lokal. Dua host, private dan public, move dua arah, kegagalan verifikasi, gangguan setelah konfirmasi, administrasi public, mode read-only, copy transactional dan rollback saat kuota terlampaui.
-- [ ] P0 · Uji EXE dengan `--remote-lab` sebelum fitur MSMQ diaktifkan pada Windows runner.
-- [ ] P0 · Uji dua mode private queue dengan DIRECT=OS melalui nama komputer pada mesin Windows yang sama.
+- [x] Delapan tes simulasi di `msmq-core/tests/remote_lab.rs` lulus lokal. Dua host, private dan public, move dua arah, kegagalan verifikasi, gangguan setelah konfirmasi, administrasi public, mode read-only, copy transactional dan rollback saat kuota terlampaui. Uji alamat langsung saat AD terputus juga memeriksa pencegahan move ke queue yang sama melalui alias.
+- [x] P0 · Uji EXE dengan `--remote-lab` sebelum fitur MSMQ diaktifkan pada Windows runner.
+- [x] P0 · Uji dua mode private queue dengan DIRECT=OS melalui nama komputer pada mesin Windows yang sama.
 - [ ] P0/P1 · Dua komputer Windows terpisah, replikasi AD, ACL akun domain dan operasi public queue di domain asli **BELUM TERVERIFIKASI**.
+
+- [ ] P0 · Uji gabungan Windows melalui MappedPair. Nama public dan private logis dipetakan ke dua fixture private test_ yang dibuat sendiri. Transport, konfigurasi dan penyimpanan pesan menggunakan MSMQ asli di satu mesin.
+- [ ] P0 · Dua tes worker UI untuk alur pemeriksaan, konfirmasi, pengiriman dan fallback nama public saat direktori tidak tersedia.
+- [ ] P0 · Reproduksi manual [langkah di README](../README.md#mencoba-dua-server-tanpa-active-directory) dan pilihan masuk lab melalui dialog ketika runtime tidak tersedia **BELUM TERVERIFIKASI**.
+
+[Run awal Windows 02fdd05](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52066756935) lulus pada tahap pembukaan EXE lab dan suite MSMQ asli, termasuk kirim, peek, pemeriksaan mode dan kebijakan purge private melalui nama komputer sendiri. Pemeriksaan lokal lanjutan menghasilkan 50 tes lulus, termasuk 8 skenario lab. Clippy Linux dan target Windows MSVC, fmt dan actionlint lulus.

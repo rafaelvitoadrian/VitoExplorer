@@ -11,9 +11,46 @@ Aplikasi desktop Windows x64 untuk memeriksa dan mengelola Microsoft Message Que
 ## Menjalankan versi portabel
 
 1. Unduh **VitoExplorer.exe** dari [GitHub Releases](https://github.com/rafaelvitoadrian/VitoExplorer/releases/latest), lalu buka langsung dengan klik ganda.
-2. Gunakan Windows x64 dengan DirectX 12 dan fitur **Microsoft Message Queue (MSMQ) Server** aktif. Aktifkan MSMQ melalui Windows Features atau Server Manager jika perlu. Queue publik membutuhkan integrasi Active Directory.
+2. Gunakan Windows x64 dengan DirectX 12. Untuk terhubung ke MSMQ asli, aktifkan **Microsoft Message Queue (MSMQ) Server** melalui Windows Features atau Server Manager. Penemuan public queue memerlukan integrasi Active Directory. Untuk mencoba kedua jenis queue tanpa MSMQ atau domain, gunakan lab di bawah.
 
 Jika ingin memeriksa unduhan, bandingkan hasil `Get-FileHash .\VitoExplorer.exe -Algorithm SHA256` dengan nilai di catatan rilis. Pengaturan yang disimpan memakai profil pengguna Windows melalui `%LOCALAPPDATA%\VitoExplorer`.
+
+## Mencoba dua server tanpa Active Directory
+
+Pilih **File → Remote Queue Lab…**. Jika Windows tidak menemukan runtime MSMQ saat EXE dibuka, pilih **Yes** untuk masuk ke lab. Untuk selalu membuka simulasi, jalankan perintah berikut dari PowerShell di folder EXE.
+
+~~~powershell
+.\VitoExplorer.exe --remote-lab
+~~~
+
+Pastikan judul jendela bertanda **SIMULATION** dan ada panel **REMOTE QUEUE LAB**. Lab berjalan dalam proses terpisah, tanpa akses ke antrean Windows. Setiap server memiliki satu pesan JSON per queue. **New Window** berbagi data simulasi yang sama. Tutup seluruh jendela lab dan buka proses lab baru untuk mengulang dari awal.
+
+| Server | Public | Private |
+| --- | --- | --- |
+| VE-EAST dan VE-WEST | test_orders | test_inbox |
+| VE-EAST dan VE-WEST, transactional | test_billing | test_payments |
+
+### Memindahkan pesan dari public ke private
+
+1. Klik **VE-WEST** di panel Servers. Lepas centang **Read-only** di bawah jendela. Klik kanan **test_inbox → Check Remote Queue…**. Pastikan dialog menampilkan **Nontransactional** dan satu pesan. Centang **Enable writes for this queue** lalu **Apply**.
+2. Lakukan hal yang sama pada **VE-EAST → test_orders**. Tulisan **Write** di samping nama menandai queue yang sudah diaktifkan.
+3. Buka **test_orders**, pilih satu pesan, klik **Message → Move to…**, pilih **VE-WEST** dengan tujuan **test_inbox**. Periksa nama sumber, tujuan dan jumlah pesan sebelum **Confirm**.
+4. Segarkan kedua daftar dengan **Refresh**. Sumber berubah dari 1 ke 0, tujuan dari 1 ke 2. Pesan yang baru masuk memiliki ID baru, sementara body JSON tetap memuat VE-EAST. Untuk arah sebaliknya pilih pesan ini di **test_inbox**, lalu pindahkan ke **test_orders**.
+5. Aktifkan lagi **Read-only** untuk menghapus semua izin tulis VE pada koneksi itu. Untuk mencabut satu izin, klik kanan **Disable writes for this queue**.
+
+### Skenario kegagalan yang dapat diulang
+
+Mulai setiap skenario dengan proses lab baru. Tombol gangguan hanya berlaku pada server yang dipilih. Pilih **Online** untuk memulihkan akses. Pesan yang sudah disalin tetap ada.
+
+| Kondisi | Langkah dan hasil yang diharapkan |
+| --- | --- |
+| Bukti penerimaan hilang | Aktifkan kedua queue seperti langkah 1–2. Pada **VE-WEST** pilih **Lose move receipt**, lalu jalankan move dari **VE-EAST**. Setelah refresh, sumber tetap 1 dan tujuan 2. Periksa kedua queue sebelum mengulang agar tidak membuat duplikat. |
+| AD putus | Pada **VE-EAST** pilih **AD offline**. Private tetap terdaftar. Buka **Queue → Open Queue by Name**, isi **test_orders**, hilangkan centang **Private queue**. Jalur langsung bisa membaca pesan. Properti direktori dan izin public tidak bisa diubah lewat alamat langsung. Di jaringan asli, jalur ini bergantung pada izin dan ketersediaan MSMQ. |
+| Akses ditolak atau host mati | Pilih **Access denied** atau **Offline**. Daftar host tersebut tidak dapat dibaca. Periksa server kedua lalu pulihkan server pertama dengan **Online**. |
+| Public queue baru | Lepas **Read-only** dan pilih **New Queue**, buat **test_demo**. Aktifkan tulis pada queue itu. Ubah label melalui **Properties**, kirim pesan, coba **Purge** lalu **Delete Queue**. Baca nama dan jumlah sebelum konfirmasi. |
+| Transactional | Aktifkan **test_billing** dan **test_payments** pada dua server. Gunakan **Copy to…**. Sumber tetap ada. Move transactional lintas host, delete pesan dan purge transactional remote diblokir agar VE tidak melakukan penghapusan tanpa jaminan atomik. |
+
+Lab memodelkan nama, identitas queue, status koneksi dan penyimpanan pesan di memori. Ukuran di lab menghitung body dan extension. Perubahan DACL disimpan sebagai teks simulasi. Gunakan **Access denied** untuk memicu penolakan akses. Lab tidak mengevaluasi SID, replikasi AD, firewall, autentikasi Windows atau waktu pengiriman jaringan sesungguhnya. Fitur arsip dan proyek berbasis file tidak aktif di lab.
 
 ## Memeriksa pesan
 
@@ -27,7 +64,7 @@ Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. S
 
 ## Mengubah data
 
-Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote, gunakan **Queue → Set Remote Transaction Mode** dan pilih jenis yang akan diverifikasi oleh MSMQ. Pilih kembali queue setelah daftar diperbarui. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
+Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote, pilih **Check Remote Queue…** untuk membaca tipe transaksi dan jumlah pesan, lalu centang **Enable writes for this queue → Apply**. Hak akses Windows tetap berlaku. Untuk operasi antarserver aktifkan kedua queue. Administrasi private queue melalui jalur langsung dilakukan di mesin pemiliknya. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
 
 - **Message → Move to Subqueue** memindahkan pesan dari antrean utama lokal ke subqueue dan mempertahankan Message ID. Panel **Subqueues** menampilkan subqueue yang ditemukan oleh MSMQ. **Return to Parent Queue** mengembalikan pesan dengan Message ID yang sama. **Open Subqueue** juga bisa membuka subqueue berdasarkan nama.
 - **Load Balance** membagi seleksi secara bergilir ke queue bertipe sama. Untuk queue nontransactional, tujuan dapat berada di host lain jika MSMQ dapat memverifikasi identitasnya.

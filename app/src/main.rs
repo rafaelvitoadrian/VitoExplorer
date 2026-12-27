@@ -11,12 +11,13 @@ fn main() -> eframe::Result<()> {
     use windows::{
         Win32::{
             System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
-            UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
+            UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW},
         },
         core::w,
     };
 
-    if desktop::lab_mode() {
+    if std::env::args_os().any(|arg| arg == "--remote-lab") {
+        desktop::enable_lab();
         return desktop::run();
     }
 
@@ -26,15 +27,19 @@ fn main() -> eframe::Result<()> {
     let check_only = std::env::args_os().any(|arg| arg == "--check-msmq");
     if runtime.is_err() {
         if !check_only {
-            unsafe {
+            let choice = unsafe {
                 MessageBoxW(
                     None,
                     w!(
-                        "Microsoft Message Queuing (MSMQ) is unavailable. Enable Microsoft Message Queue Server in Windows Features, then run VitoExplorer.exe again."
+                        "MSMQ is unavailable. Open Remote Queue Lab with two simulated servers instead?\n\nNo live queues will be accessed. Enable Microsoft Message Queue Server in Windows Features for live connections."
                     ),
                     w!("VitoExplorer VE"),
-                    MB_ICONERROR,
-                );
+                    MB_YESNO | MB_ICONQUESTION,
+                )
+            };
+            if choice == IDYES {
+                desktop::enable_lab();
+                return desktop::run();
             }
         }
         std::process::exit(2);

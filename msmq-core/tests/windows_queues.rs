@@ -282,12 +282,152 @@ fn private_remote_path_via_local_computer_name() {
         execute(&Windows, plan, false).unwrap();
         let h = fixture.rows().pop().unwrap();
         assert_eq!(Windows.read(&remote, &h).unwrap().body, message.body);
+        // Exercise the remote-shaped destination and source separately.
+        let other = Fixture::new(tx);
+        let copy_out = Request {
+            queue: remote.clone(),
+            selection: vec![h],
+            action: Action::Copy(other.0.clone()),
+        };
+        execute(&Windows, prepare(&Windows, copy_out).unwrap(), false).unwrap();
+        let copied = other.rows();
+        assert_eq!(copied.len(), 1);
+        other.run(copied, Action::Copy(remote.clone()));
+        assert_eq!(fixture.rows().len(), 2);
         let purge = prepare(&Windows, request(&remote, Action::Purge));
         if tx {
             assert!(purge.is_err());
         } else {
             execute(&Windows, purge.unwrap(), false).unwrap();
             assert!(fixture.rows().is_empty());
+        }
+    }
+}
+
+// Logical public and private names for two hosts, with a real Windows transport
+// underneath. Only an exact fixture pair can resolve to physical queue handles.
+// This exercises the remote policy and MSMQ I/O but does not contact AD or RPC.
+struct MappedPair([(Queue, Fixture); 2]);
+
+impl MappedPair {
+    fn new(tx: bool) -> Self {
+        let lab = msmq_core::lab::Lab::default();
+        let pair = [(0, true), (1, false)].map(|(i, private)| {
+            let host = msmq_core::lab::HOSTS[i];
+            let logical = lab.create(host, "test_hybrid", private, tx).unwrap();
+            (logical, Fixture::new(tx))
+        });
+        Self(pair)
+    }
+    fn physical(&self, q: &Queue) -> mq::Result<&Queue> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == q)
+            .map(|(_, fixture)| &fixture.0)
+            .ok_or(mq::Error::Invalid("Unknown hybrid test fixture"))
+    }
+    fn plan(&self, i: usize, action: Action) -> msmq_core::Result<msmq_core::Plan> {
+        let (queue, fixture) = &self.0[i];
+        prepare(
+            self,
+            Request {
+                queue: queue.clone(),
+                selection: fixture.rows(),
+                action,
+            },
+        )
+    }
+    fn apply(&self, i: usize, action: Action) {
+        execute(self, self.plan(i, action).unwrap(), false).unwrap();
+    }
+}
+impl Backend for MappedPair {
+    type Tx = mq::Transaction;
+    fn begin(&self) -> mq::Result<Self::Tx> {
+        Windows.begin()
+    }
+    fn commit(&self, tx: Self::Tx) -> mq::Result<()> {
+        Windows.commit(tx)
+    }
+    fn settings(&self, q: &Queue) -> mq::Result<mq::Settings> {
+        Windows.settings(self.physical(q)?)
+    }
+    fn count(&self, q: &Queue) -> mq::Result<u32> {
+        Windows.count(self.physical(q)?)
+    }
+    fn permissions(&self, q: &Queue) -> mq::Result<String> {
+        Windows.permissions(self.physical(q)?)
+    }
+    fn set_permissions(&self, _: &Queue, _: &str) -> mq::Result<()> {
+        Err(mq::Error::Invalid(
+            "Hybrid test never changes Windows permissions",
+        ))
+    }
+    fn read(&self, q: &Queue, h: &mq::Header) -> mq::Result<Message> {
+        Windows.read(self.physical(q)?, h)
+    }
+    fn send(&self, q: &Queue, m: &Message, tx: Option<&Self::Tx>) -> mq::Result<[u8; 20]> {
+        Windows.send(self.physical(q)?, m, tx)
+    }
+    fn remove(&self, q: &Queue, key: mq::Key, tx: Option<&Self::Tx>) -> mq::Result<()> {
+        Windows.remove(self.physical(q)?, key, tx)
+    }
+    fn verify_copy(&self, q: &Queue, id: [u8; 20], m: &Message) -> mq::Result<()> {
+        Windows.verify_copy(self.physical(q)?, id, m)
+    }
+    fn keys(&self, q: &Queue, expected: u32) -> mq::Result<Vec<mq::Key>> {
+        Windows.keys(self.physical(q)?, expected)
+    }
+    fn delete(&self, _: &Queue) -> mq::Result<()> {
+        Err(mq::Error::Invalid(
+            "Only fixture cleanup may delete a physical queue",
+        ))
+    }
+    fn configure(&self, q: &Queue, s: &mq::Settings) -> mq::Result<()> {
+        Windows.configure(self.physical(q)?, s)
+    }
+}
+
+#[test]
+#[ignore = "requires Windows MSMQ, uses only isolated private test queues"]
+fn simulated_remote_public_names_with_real_msmq_storage() {
+    let _apartment = mq::Apartment::enter().unwrap();
+    for tx in [false, true] {
+        let pair = MappedPair::new(tx);
+        let [(private, _), (public, _)] = &pair.0;
+        assert!(public.directory_queue() && !private.directory_queue());
+        let mut settings = pair.settings(public).unwrap();
+        settings.label = "test_hybrid_日本".into();
+        assert!(pair.plan(0, Action::Configure(settings.clone())).is_err());
+        pair.apply(1, Action::Configure(settings.clone()));
+        assert_eq!(pair.settings(public).unwrap().label, settings.label);
+        let mut m = Message {
+            body: "uji 日本".as_bytes().to_vec(),
+            extension: vec![0, 1, 255],
+            ..Default::default()
+        };
+        m.header.delivery = 1;
+        m.header.label = "test_hybrid".into();
+        pair.apply(0, Action::Send(m.clone()));
+        pair.apply(0, Action::Copy(public.clone()));
+        let h = pair.0[1].1.rows().pop().unwrap();
+        let result = pair.read(public, &h).unwrap();
+        assert_eq!(result.body, m.body);
+        assert_eq!(result.extension, m.extension);
+        assert_eq!(pair.count(private).unwrap(), 1);
+        if tx {
+            assert!(pair.plan(1, Action::Move(private.clone())).is_err());
+            assert!(pair.plan(1, Action::Purge).is_err());
+            assert_eq!(pair.count(public).unwrap(), 1);
+        } else {
+            pair.apply(1, Action::Move(private.clone()));
+            assert_eq!(pair.count(public).unwrap(), 0);
+            assert_eq!(pair.count(private).unwrap(), 2);
+            pair.apply(0, Action::Move(public.clone()));
+            assert_eq!(pair.count(public).unwrap(), 2);
+            assert_eq!(pair.count(private).unwrap(), 0);
+            pair.apply(1, Action::Purge);
+            assert_eq!(pair.count(public).unwrap(), 0);
         }
     }
 }

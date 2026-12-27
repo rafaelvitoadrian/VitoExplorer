@@ -184,6 +184,9 @@ impl Session {
                 ui.label(format!("Computer   {}", self.host));
                 ui.text_edit_singleline(name);
                 ui.checkbox(private, "Private queue");
+                if self.host != "." && !*private {
+                    ui.label("If directory lookup fails, VE tries the known path via DIRECT=OS. Management and peek permissions still apply.");
+                }
                 proceed = mq::path(&self.host, name, *private).is_ok();
                 caption = "Open";
             }
@@ -299,7 +302,7 @@ impl Session {
             Dialog::About => {
                 ui.heading(concat!("VitoExplorer VE ", env!("CARGO_PKG_VERSION")));
                 ui.label("Microsoft Message Queuing · Windows x64");
-                ui.label("Read-only is enabled on startup. Remote writes require an explicitly declared transaction mode. System queues preserve originals. All times are UTC.");
+                ui.label("Read-only is enabled on startup. Use Check Remote Queue to verify its transaction mode and enable writes. System queues preserve originals. All times are UTC.");
                 ui.label("Ctrl+click a queue for a new tab. Double-click a message to inspect it. Drag to move or hold Ctrl to copy.");
                 ui.hyperlink_to(
                     "Documentation",
@@ -576,6 +579,9 @@ impl Session {
                     .is_some_and(|dst| !available.contains(&dst))
                 {
                     self.destination = None;
+                }
+                if available.is_empty() {
+                    ui.label("No writable destination. Clear Read-only on the target server, then use Check Remote Queue to enable writes on the destination.");
                 }
                 for q in available {
                     ui.selectable_value(

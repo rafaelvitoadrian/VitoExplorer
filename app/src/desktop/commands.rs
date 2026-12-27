@@ -51,6 +51,14 @@ impl Session {
         if self.busy || self.dialog.is_some() || self.queue.is_none() {
             return false;
         }
+        if lab_mode()
+            && matches!(
+                c,
+                Load | Save | ImportBody | ExportBody | ImportCsv | ExportCsv
+            )
+        {
+            return false;
+        }
         let sel = !self.selected.is_empty();
         match c {
             Reload | Columns | Filters | Select => true,
@@ -59,7 +67,7 @@ impl Session {
             Bulk => self.can_write() && (sel || self.clipboard.as_ref().is_some_and(|t| !t.cut)),
             Paste => self.can_write() && self.clipboard.is_some(),
             Compose | Load | ImportCsv | ImportBody => self.can_write(),
-            Delete => {
+            Delete | MoveTo | Cut => {
                 self.can_write()
                     && sel
                     && self
@@ -187,6 +195,12 @@ impl Session {
             {
                 self.dispatch(Job::Inspect(q.clone()));
             }
+            if q.host != "."
+                && q.remote_transactional.is_some()
+                && item(ui, "Disable writes for this queue", "", true)
+            {
+                self.set_remote_mode(q.clone(), None);
+            }
             for (name, key, action) in [
                 ("Delete Queue…", "Del", Action::DeleteQueue),
                 ("Purge…", "Ctrl+G", Action::Purge),
@@ -205,10 +219,10 @@ impl Session {
                 }
             }
             ui.separator();
-            if item(ui, "Back Up All Messages…", "", true) {
+            if item(ui, "Back Up All Messages…", "", !lab_mode()) {
                 self.dispatch(Job::Backup(q.clone()));
             }
-            if item(ui, "Restore Message Backup…", "", can) {
+            if item(ui, "Restore Message Backup…", "", can && !lab_mode()) {
                 self.dispatch(Job::RestoreBackup(q.clone()));
             }
             let administer = (q.host == "." && !q.format.contains(';')) || q.directory_queue();
@@ -225,10 +239,10 @@ impl Session {
                 self.focus_queue(&q);
                 self.dispatch(Job::Acl(q.clone()))
             }
-            if item(ui, "Export Schema…", "", administer) {
+            if item(ui, "Export Schema…", "", administer && !lab_mode()) {
                 self.dispatch(Job::Export(q.clone(), vec![], Format::Archive))
             }
-            if item(ui, "Import Schema…", "", can && administer) {
+            if item(ui, "Import Schema…", "", can && administer && !lab_mode()) {
                 self.dispatch(Job::Import(q, Format::Archive, None))
             }
         }
@@ -240,7 +254,12 @@ impl Session {
                 self.dispatch(Job::ReviewSchema(self.entries.clone()));
             }
         }
-        if item(ui, "Export to CSV…", "", !self.entries.is_empty()) {
+        if item(
+            ui,
+            "Export to CSV…",
+            "",
+            !lab_mode() && !self.entries.is_empty(),
+        ) {
             self.dispatch(Job::ExportQueues(self.filtered_queues()))
         }
         if item(ui, "Refresh", "F5", true) {
