@@ -62,6 +62,13 @@ impl Session {
         let mut follow = None;
         let mut caption = "Continue";
         match dialog {
+            Dialog::OperationError(message) => {
+                ui.heading("Operation did not complete normally");
+                ui.strong(&self.host);
+                ui.colored_label(Color32::GOLD, message.as_str());
+                ui.label("No automatic retry. If the response was lost or commit is uncertain, refresh the affected queues and verify the result before retrying.");
+                proceed = false;
+            }
             Dialog::Private(panel) => {
                 (proceed, caption) = panel.fields(ui, &self.host, self.read_only);
             }
@@ -575,7 +582,12 @@ impl Session {
                         .as_ref()
                         .is_some_and(|q| q.remote_transactional == Some(true));
                 if pull {
-                    ui.label(if lab_mode() {"Simulated atomic pull. Select a transactional queue on the other lab server."} else {"MSDTC pull requires a local transactional destination. Both hosts need distributed transaction support."});
+                    let explanation = if lab_mode() {
+                        "Simulated atomic pull. Select a transactional queue on the other lab server."
+                    } else {
+                        "MSDTC pull requires a local transactional destination. Both hosts need distributed transaction support."
+                    };
+                    ui.label(explanation);
                 }
                 let available = self
                     .entries
@@ -816,6 +828,7 @@ impl Session {
             return;
         }
         match dialog {
+            Dialog::OperationError(_) => {}
             Dialog::Private(panel) => panel.accept(self),
             Dialog::Outgoing(q, status) => {
                 let pause = !status.state.eq_ignore_ascii_case("ONHOLD");

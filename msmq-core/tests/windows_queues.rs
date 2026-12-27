@@ -565,7 +565,7 @@ fn private_owner_stdio_roundtrip_on_disposable_queue() {
     .unwrap();
     assert!(
         call(Operation::Apply {
-            expected: before,
+            expected: before.clone(),
             change: Change::Delete
         })
         .is_err()
@@ -574,6 +574,29 @@ fn private_owner_stdio_roundtrip_on_disposable_queue() {
     assert_eq!(updated.settings.label, settings.label);
     call(Operation::Apply {
         expected: updated,
+        change: Change::Delete,
+    })
+    .unwrap();
+    let format = guard.0.take().unwrap();
+    assert!(mq::settings(&format).is_err());
+    call(Operation::Create {
+        transactional: true,
+    })
+    .unwrap();
+    guard.0 = Some(mq::format_name(&path).unwrap());
+    let fresh = inspect();
+    assert_ne!(before.instance, fresh.instance);
+    assert!(
+        call(Operation::Apply {
+            expected: before,
+            change: Change::Delete
+        })
+        .is_err()
+    );
+    let confirmed = inspect();
+    assert_eq!(confirmed.instance, fresh.instance);
+    call(Operation::Apply {
+        expected: confirmed,
         change: Change::Delete,
     })
     .unwrap();

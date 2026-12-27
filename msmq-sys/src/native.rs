@@ -963,19 +963,36 @@ pub fn computer_dns_name() -> Result<String> {
     decode(&buf)
 }
 
+/// PROPID_Q_INSTANCE is public-only. Local private queues have a private
+/// format name in a domain but only a direct (reusable) path in a workgroup.
+/// Do not issue a review during the creation second of a reusable pathname.
 pub fn private_instance(format: &str) -> Result<String> {
-    let mut props = Props::new([(PROPID_Q_INSTANCE, null())]);
-    unsafe {
-        MQGetQueueProperties(&wide(format)?, &mut props.queue())?;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    for _ in 0..2 {
+        let mut props = Props::new([(PROPID_Q_CREATE_TIME, null())]);
+        unsafe {
+            MQGetQueueProperties(&wide(format)?, &mut props.queue())?;
+        }
+        props.check()?;
+        let created = unsafe { props.get(PROPID_Q_CREATE_TIME, VT_I4)?.lVal } as u32;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Invalid("Invalid owner clock"))?;
+        if created > 0 && u64::from(created) < now.as_secs() {
+            return Ok(format!(
+                "{} · created {}",
+                format.to_ascii_uppercase(),
+                created
+            ));
+        }
+        if u64::from(created) != now.as_secs() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1010 - u64::from(now.subsec_millis())));
     }
-    props.check()?;
-    // The pointer is owned by props until MQFreeMemory on drop.
-    let id = unsafe { props.get(PROPID_Q_INSTANCE, VT_CLSID)?.puuid.as_ref() }
-        .filter(|v| **v != windows::core::GUID::zeroed())
-        .ok_or(Error::Invalid(
-            "Private queue has no verifiable instance ID",
-        ))?;
-    Ok(format!("{id:?}"))
+    Err(Error::Invalid(
+        "Cannot verify private queue creation time. Check the host clock and read again.",
+    ))
 }
 
 #[cfg(test)]

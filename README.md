@@ -48,9 +48,46 @@ Mulai setiap skenario dengan proses lab baru. Tombol gangguan hanya berlaku pada
 | AD putus | Pada **VE-EAST** pilih **AD offline**. Private tetap terdaftar. Buka **Queue → Open Queue by Name**, isi **test_orders**, hilangkan centang **Private queue**. Jalur langsung bisa membaca pesan. Properti direktori dan izin public tidak bisa diubah lewat alamat langsung. Di jaringan asli, jalur ini bergantung pada izin dan ketersediaan MSMQ. |
 | Akses ditolak atau host mati | Pilih **Access denied** atau **Offline**. Daftar host tersebut tidak dapat dibaca. Periksa server kedua lalu pulihkan server pertama dengan **Online**. |
 | Public queue baru | Lepas **Read-only** dan pilih **New Queue**, buat **test_demo**. Aktifkan tulis pada queue itu. Ubah label melalui **Properties**, kirim pesan, coba **Purge** lalu **Delete Queue**. Baca nama dan jumlah sebelum konfirmasi. |
-| Transactional | Aktifkan **test_billing** dan **test_payments** pada dua server. Gunakan **Copy to…**. Sumber tetap ada. Move transactional lintas host, delete pesan dan purge transactional remote diblokir agar VE tidak melakukan penghapusan tanpa jaminan atomik. |
+| Transaksi dibatalkan | Pilih **Abort TX commit** di tujuan untuk menguji kegagalan seluruh seleksi sebelum commit. Ikuti skenario di bawah. |
 
 Lab memodelkan nama, identitas queue, status koneksi dan penyimpanan pesan di memori. Ukuran di lab menghitung body dan extension. Perubahan DACL disimpan sebagai teks simulasi. Gunakan **Access denied** untuk memicu penolakan akses. Lab tidak mengevaluasi SID, replikasi AD, firewall, autentikasi Windows atau waktu pengiriman jaringan sesungguhnya. Fitur arsip dan proyek berbasis file tidak aktif di lab.
+
+### Membuat dan mengelola private queue di lab
+
+1. Pilih **VE-WEST** dan lepaskan centang **Read-only**. Pilih **Queue → Private Queue Administration…**. Ketik **test_cabang** tanpa nama host dan tanpa awalan PRIVATE$.
+2. Centang **Create a new private queue** dan **Transactional**. Pilih **Review creation**. Periksa tujuan dan jenis queue, lalu pilih **Confirm**.
+3. Klik kanan **test_cabang → Private Queue Administration…**. Centang **Read permissions (DACL)** jika ingin melihat izin, kemudian pilih **Read from host**. Dialog menampilkan identitas, jumlah pesan, label, kuota dan journal.
+4. Untuk mengubah label, pilih **Enable changes for this review only**, edit label, lalu pilih **Review changes → Confirm**. Buka kembali dialog dan pastikan label baru terbaca. Setiap perubahan memerlukan pembacaan ulang. **Permissions** menyimpan DACL simulasi dalam format SDDL.
+5. Coba pilih **AD offline** di VE-WEST dan baca kembali private queue. Pulihkan dengan **Online**. Setelah pengujian, buka kembali dialog, aktifkan perubahan, pilih **Delete queue** dan periksa nama serta jumlah pesan sebelum mengonfirmasi.
+
+### Menguji move transactional dan rollback
+
+Mulai proses lab baru atau gunakan queue contoh yang belum diubah. Pilih satu server pada satu waktu.
+
+1. Aktifkan tulis untuk **VE-EAST → test_billing** (public) dan **VE-WEST → test_payments** (private) dengan cara yang sama seperti contoh nontransactional. Pastikan keduanya bertanda **Write (TX)**.
+2. Pada **VE-EAST**, kirim satu pesan tambahan ke **test_billing**. Sumber sekarang berisi dua pesan dan tujuan berisi satu pesan. Catat ID pesan sumber.
+3. Pada **VE-WEST**, pilih **Abort TX commit**. Kembali ke **VE-EAST**, buka **test_billing**, tekan **Ctrl+A** di tabel pesan, lalu pilih **Message → Move to… → VE-WEST test_payments**. Tinjau dan konfirmasi.
+4. Segarkan kedua queue. Pembatalan harus mempertahankan dua ID sumber dan satu pesan awal di tujuan. Tidak ada salinan tambahan.
+5. Ubah **VE-WEST** menjadi **Online**. Ulangi langkah pemindahan dan segarkan daftar. Sumber sekarang kosong, tujuan berisi tiga pesan. Dua pesan baru memiliki ID baru. Ulangi dengan arah sebaliknya menggunakan satu pesan untuk menguji private ke public.
+
+## Menggunakan dua mesin Windows
+
+### Administrasi private queue remote
+
+Untuk private queue, API properti dan keamanan MSMQ perlu dijalankan di komputer pemilik. VE menggunakan perintah tetap melalui Windows OpenSSH. Jalur ini terpisah dari **Check Remote Queue** yang mengatur operasi pesan.
+
+- Pada komputer pemilik, siapkan Windows OpenSSH Server yang sudah diotorisasi. Letakkan EXE versi yang sama pada **C:\ProgramData\VitoExplorer\VitoExplorer.exe** di direktori yang hanya boleh diubah administrator. VE tidak memasang layanan atau mengubah firewall.
+- Pada komputer operator, gunakan Windows OpenSSH Client di System32. Nama akun Windows saat ini harus dapat masuk ke pemilik melalui autentikasi noninteraktif dengan hak MSMQ yang dibutuhkan. Verifikasi host key terlebih dahulu melalui prosedur organisasi. VE memeriksa host key secara ketat, mengabaikan konfigurasi SSH kustom, dan tidak meminta atau menyimpan password.
+- Pilih **File → Add Computer**. Gunakan nama komputer Windows atau nama DNS lengkap yang dilaporkan pemilik, kemudian ikuti langkah administrasi private di atas. Jika host mengembalikan identitas lain, VE menolak operasi. Di Windows asli, penggantian DACL langsung memengaruhi akses. Periksa izin administrator sebelum menerapkan perubahan.
+- Jika sambungan terputus sesudah permintaan dikirim, baca ulang queue sebelum mencoba lagi. Status terakhir mungkin belum diterima. Penghapusan queue juga menghapus pesan yang baru tiba setelah pemeriksaan terakhir.
+
+### Move transactional dari sumber remote ke tujuan lokal
+
+Jalankan VE **di komputer tujuan**. Buka komputer sumber melalui **File → Add Computer**, aktifkan kedua koneksi untuk penulisan, lalu gunakan **Check Remote Queue** pada sumber. Pilih pesan sumber dan gunakan **Move to…** dengan queue tujuan transactional lokal.
+
+VE memakai satu transaksi MSDTC untuk menerima semua pesan yang dipilih di sumber dan mengirimkannya ke tujuan lokal. Dibutuhkan dukungan transactional remote receive, akses MSMQ, RPC dan MSDTC yang sesuai di kedua komputer. VE tidak mengubah kebijakan keamanan atau mengaktifkan DTC jaringan. Kegagalan sebelum commit membatalkan transaksi. Jika hasil commit tidak diketahui, periksa kedua queue dan status transaksi bersama administrator sebelum mengulang.
+
+Pengiriman langsung ke tujuan remote bisa berakhir di outgoing queue lebih dahulu. Karena itu VE menolak move transactional dari lokal ke remote atau antar dua koneksi remote dari komputer ketiga. Jalankan VE di tujuan dan tarik pesan dari sumber. **Copy to…** tetap mempertahankan pesan asli. Penghapusan pesan satuan dan purge transactional remote tetap diblokir.
 
 ## Memeriksa pesan
 
@@ -64,7 +101,7 @@ Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. S
 
 ## Mengubah data
 
-Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote, pilih **Check Remote Queue…** untuk membaca tipe transaksi dan jumlah pesan, lalu centang **Enable writes for this queue → Apply**. Hak akses Windows tetap berlaku. Untuk operasi antarserver aktifkan kedua queue. Administrasi private queue melalui jalur langsung dilakukan di mesin pemiliknya. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
+Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote, pilih **Check Remote Queue…** untuk membaca tipe transaksi dan jumlah pesan, lalu centang **Enable writes for this queue → Apply**. Hak akses Windows tetap berlaku. Untuk operasi antarserver aktifkan kedua queue. Untuk administrasi private queue gunakan **Queue → Private Queue Administration…**. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
 
 - **Message → Move to Subqueue** memindahkan pesan dari antrean utama lokal ke subqueue dan mempertahankan Message ID. Panel **Subqueues** menampilkan subqueue yang ditemukan oleh MSMQ. **Return to Parent Queue** mengembalikan pesan dengan Message ID yang sama. **Open Subqueue** juga bisa membuka subqueue berdasarkan nama.
 - **Load Balance** membagi seleksi secara bergilir ke queue bertipe sama. Untuk queue nontransactional, tujuan dapat berada di host lain jika MSMQ dapat memverifikasi identitasnya.

@@ -228,7 +228,10 @@ impl Panel {
     }
     pub fn accept(self, session: &mut Session) {
         let r = self.request(&session.host);
-        if r.validate(session.read_only).is_err() {
+        if matches!(self, Self::Edit { enabled: false, .. })
+            || r.host != session.host
+            || r.validate(session.read_only).is_err()
+        {
             return;
         }
         if r.writes() && !matches!(self, Self::Confirm(_)) {
@@ -236,5 +239,49 @@ impl Panel {
         } else {
             session.dispatch(Job::Private(Box::new(r)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use msmq_core::{
+        admin::PrivateHost,
+        lab::{HOSTS, Lab},
+    };
+
+    #[test]
+    fn delete_needs_edit_opt_in_and_a_separate_review_in_the_same_session() {
+        let ctx = egui::Context::default();
+        let mut session = Session::new(&ctx, HOSTS[0].into(), false);
+        let lab = Lab::default();
+        let (queue, instance) = lab.local_private(HOSTS[0], "test_inbox").unwrap();
+        let original = Box::new(Snapshot {
+            host: queue.host.clone(),
+            leaf: "test_inbox".into(),
+            instance,
+            settings: Settings::default(),
+            count: 1,
+            dacl: None,
+        });
+        let edit = |enabled| Panel::Edit {
+            original: original.clone(),
+            change: Change::Delete,
+            enabled,
+        };
+        edit(true).accept(&mut session);
+        assert!(!session.busy && session.dialog.is_none());
+        session.read_only = false;
+        edit(false).accept(&mut session);
+        assert!(!session.busy && session.dialog.is_none());
+        edit(true).accept(&mut session);
+        assert!(!session.busy);
+        let Some(Dialog::Private(confirm)) = session.dialog.take() else {
+            panic!("delete bypassed confirmation")
+        };
+        assert!(matches!(*confirm, Panel::Confirm(_)));
+        session.read_only = true;
+        confirm.accept(&mut session);
+        assert!(!session.busy);
     }
 }

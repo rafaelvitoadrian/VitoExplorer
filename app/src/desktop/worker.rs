@@ -76,6 +76,7 @@ pub struct SearchResults {
     pub cancelled: bool,
 }
 pub enum Update {
+    OperationError(String),
     Private(Box<msmq_core::admin::Snapshot>),
     PrivateChanged(String),
     Schema(Vec<SchemaRow>),
@@ -119,9 +120,13 @@ impl Worker {
             };
             let mut pages = Pages::default();
             for (job, progress, read_only) in requests {
+                let show_error = matches!(&job, Job::Apply(_) | Job::Private(_));
                 let reply = if let Job::Private(r) = &job
                     && !simulation
                 {
+                    if r.writes() {
+                        pages.cursor = None;
+                    }
                     crate::host::call(r, read_only).map(|reply| private_update(r, reply))
                 } else if simulation {
                     let lab = SIMULATION.lock().expect("lab worker");
@@ -132,6 +137,10 @@ impl Worker {
                 if let Err(ref e) = reply {
                     tracing::warn!(error=%e,"MSMQ operation failed");
                 }
+                let reply = match reply {
+                    Err(message) if show_error => Ok(Update::OperationError(message)),
+                    other => other,
+                };
                 if results.send(reply).is_err() {
                     break;
                 }
@@ -1177,5 +1186,62 @@ mod lab_tests {
         assert!(errors.contains("Public:"));
         assert_eq!(entries.len(), 3);
         assert!(entries.iter().any(|e| e.queue == entry.queue));
+    }
+
+    #[test]
+    fn private_admin_and_transactional_pull_share_the_lab_state() {
+        use msmq_core::admin::{Operation, Request as Admin};
+        let lab = Lab::default();
+        let call = |job, ro| simulate(&lab, job, &Progress::default(), ro);
+        let admin = |op| {
+            Job::Private(Box::new(Admin {
+                host: HOSTS[1].into(),
+                leaf: "test_atomic".into(),
+                operation: op,
+            }))
+        };
+        let create = || {
+            admin(Operation::Create {
+                transactional: true,
+            })
+        };
+        assert!(call(create(), true).is_err());
+        assert!(matches!(
+            call(create(), false),
+            Ok(Update::PrivateChanged(_))
+        ));
+        let state = || {
+            let Update::Private(s) = call(admin(Operation::Inspect { acl: true }), true).unwrap()
+            else {
+                panic!("missing metadata")
+            };
+            assert!(s.settings.transactional && s.dacl.is_some());
+            s
+        };
+        let src = lab.open_named(HOSTS[0], "test_billing", false).unwrap().0;
+        let dest = lab.open_named(HOSTS[1], "test_atomic", true).unwrap().0;
+        for abort in [true, false] {
+            let fault = if abort {
+                Fault::AbortCommit
+            } else {
+                Fault::Healthy
+            };
+            call(Job::Fault(HOSTS[1].into(), fault), false).unwrap();
+            let Update::Review(plan) = call(
+                Job::Review(Request {
+                    queue: src.clone(),
+                    selection: lab.page(&src, 0, 1).unwrap(),
+                    action: Action::Move(dest.clone()),
+                }),
+                false,
+            )
+            .unwrap() else {
+                panic!("missing review")
+            };
+            assert!(plan.description().contains("Transactional pull"));
+            assert_eq!(call(Job::Apply(*plan), false).is_err(), abort);
+            assert_eq!(lab.count(&src).unwrap(), u32::from(abort));
+            assert_eq!(state().count, u32::from(!abort));
+        }
     }
 }

@@ -125,6 +125,7 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    OperationError(String),
     Private(Box<private::Panel>),
     Schema(Vec<SchemaRow>),
     Balance(Vec<Queue>),
@@ -363,6 +364,10 @@ impl Session {
             }
             self.searching = false;
             match reply {
+                Ok(Update::OperationError(message)) => {
+                    self.status = message.clone();
+                    self.dialog = Some(Dialog::OperationError(message));
+                }
                 Ok(Update::Private(state)) => {
                     self.dialog = Some(Dialog::Private(Box::new(private::Panel::edit(state))));
                 }
