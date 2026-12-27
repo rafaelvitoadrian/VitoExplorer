@@ -456,3 +456,12 @@ Uji tambahan setelah tag v0.7.0 memakai Bulk Paste dari msmq-core untuk mengirim
 
 
 [Run rilis Windows v0.7.0](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52027596876) pada 3820641 menghasilkan 65 tes lulus, 0 gagal, termasuk 10 tes MSMQ asli. Smoke test EXE portabel lulus. Unduhan publik 13.446.656 byte memiliki SHA-256 `94726c88506bd8db0af79d6332cd337f4a8df5b634ad184eeeac07a4e6b2a9da`. [Run setelah penambahan tes beban](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52027725961) pada b02d5a2 menghasilkan 66 tes lulus, 0 gagal. Tiga pengujian deployment untuk AD dan remote masih dilewati. Pengujian satu mesin belum mencakup operasi lintas host, beban berdurasi panjang, atau drag-and-drop fisik lintas DPI.
+
+## v0.8.0 · Private dan public queue remote
+
+Sumber kebutuhan P0 dan P1 berupa permintaan pengguna untuk mereplikasi operasi remote tanpa domain. Remote Queue Lab adalah sarana uji VE. Nama menu dan perilaku lab merupakan desain VE.
+
+- [x] Tujuh tes simulasi di `msmq-core/tests/remote_lab.rs` lulus lokal. Dua host, private dan public, move dua arah, kegagalan verifikasi, gangguan setelah konfirmasi, administrasi public, mode read-only, copy transactional dan rollback saat kuota terlampaui.
+- [ ] P0 · Uji EXE dengan `--remote-lab` sebelum fitur MSMQ diaktifkan pada Windows runner.
+- [ ] P0 · Uji dua mode private queue dengan DIRECT=OS melalui nama komputer pada mesin Windows yang sama.
+- [ ] P0/P1 · Dua komputer Windows terpisah, replikasi AD, ACL akun domain dan operasi public queue di domain asli **BELUM TERVERIFIKASI**.

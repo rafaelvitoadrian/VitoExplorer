@@ -183,11 +183,9 @@ impl Session {
             if item(ui, "Open in New Tab", "", true) {
                 self.open(Some(q.clone()), None, true)
             }
-            if q.host != "."
-                && !q.format.contains(';')
-                && item(ui, "Set Remote Transaction Mode…", "", !self.read_only)
+            if q.host != "." && !q.format.contains(';') && item(ui, "Check Remote Queue…", "", true)
             {
-                self.dialog = Some(Dialog::RemoteQueue(q.clone(), q.remote_transactional));
+                self.dispatch(Job::Inspect(q.clone()));
             }
             for (name, key, action) in [
                 ("Delete Queue…", "Del", Action::DeleteQueue),
@@ -214,7 +212,12 @@ impl Session {
                 self.dispatch(Job::RestoreBackup(q.clone()));
             }
             let administer = (q.host == "." && !q.format.contains(';')) || q.directory_queue();
-            if item(ui, "Properties…", "Alt+Enter", administer) {
+            if item(
+                ui,
+                "Properties…",
+                "Alt+Enter",
+                administer || q.host != "." && !q.format.contains(';'),
+            ) {
                 self.focus_queue(&q);
                 self.dispatch(Job::Properties(q.clone()))
             }
@@ -225,7 +228,7 @@ impl Session {
             if item(ui, "Export Schema…", "", administer) {
                 self.dispatch(Job::Export(q.clone(), vec![], Format::Archive))
             }
-            if item(ui, "Import Schema…", "", can) {
+            if item(ui, "Import Schema…", "", can && administer) {
                 self.dispatch(Job::Import(q, Format::Archive, None))
             }
         }

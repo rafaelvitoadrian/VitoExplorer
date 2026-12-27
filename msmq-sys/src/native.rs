@@ -239,7 +239,14 @@ pub fn application_identity(host: &str, format: &str) -> Result<String> {
 }
 pub fn management_transactional(host: &str, format: &str) -> Result<bool> {
     let id = PROPID_MGMT_QUEUE_XACT;
-    let props = management(host, &format!("QUEUE={format}"), &[id])?;
+    let object = format!("QUEUE={format}");
+    let props = management(host, &object, &[id]).or_else(|error| {
+        // A dormant queue may not have a management record until opened.
+        let Ok(_active) = Queue::open(format, MQ_PEEK_ACCESS) else {
+            return Err(error);
+        };
+        management(host, &object, &[id])
+    })?;
     match props.text(id)?.as_str() {
         "YES" => Ok(true),
         "NO" => Ok(false),

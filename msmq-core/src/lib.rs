@@ -6,6 +6,7 @@ pub mod column;
 pub mod compression;
 pub mod exchange;
 pub mod grid;
+pub mod lab;
 mod nbfx;
 pub mod preview;
 pub mod search;
@@ -113,7 +114,7 @@ impl Queue {
                 return Ok(());
             }
             return Err(Error::Refused(
-                "Declare the remote queue transaction mode before writing",
+                "Use Check Remote Queue to verify its transaction mode before writing",
             ));
         }
         if self.format.contains(';')
@@ -653,6 +654,17 @@ pub fn execute_with_progress<B: Backend>(
     Ok(())
 }
 
+fn same_payload(copy: &Message, m: &Message) -> bool {
+    copy.body == m.body
+        && copy.extension == m.extension
+        && copy.header.label == m.header.label
+        && copy.header.correlation == m.header.correlation
+        && copy.header.priority == m.header.priority
+        && copy.header.delivery == m.header.delivery
+        && copy.header.body_type == m.header.body_type
+        && copy.header.app_specific == m.header.app_specific
+}
+
 #[cfg(windows)]
 pub struct Windows;
 #[cfg(windows)]
@@ -691,10 +703,11 @@ impl Backend for Windows {
             }
             return Ok(settings);
         }
-        if q.host != "."
-            && let Some(transactional) = q.remote_transactional
-        {
-            if mq::management_transactional(&q.host, &q.format)? != transactional {
+        if q.host != "." {
+            let transactional = mq::management_transactional(&q.host, &q.format)?;
+            if q.remote_transactional
+                .is_some_and(|declared| declared != transactional)
+            {
                 return Err(mq::Error::Invalid(
                     "Declared remote transaction mode differs from MSMQ",
                 ));
@@ -735,28 +748,33 @@ impl Backend for Windows {
         mq::remove(&q.format, key, tx)
     }
     fn verify_copy(&self, q: &Queue, id: [u8; 20], m: &Message) -> mq::Result<()> {
-        let mut cursor = mq::Cursor::open(&q.format)?;
-        let started = std::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_secs(60) {
-            let rows = cursor.page(500)?;
-            if let Some(h) = rows.iter().find(|h| h.key.id == id) {
-                let copy = self.read(q, h)?;
-                if copy.body == m.body
-                    && copy.extension == m.extension
-                    && copy.header.label == m.header.label
-                    && copy.header.correlation == m.header.correlation
-                    && copy.header.priority == m.header.priority
-                    && copy.header.delivery == m.header.delivery
-                    && copy.header.body_type == m.header.body_type
-                    && copy.header.app_specific == m.header.app_specific
-                {
-                    return Ok(());
+        use std::time::{Duration, Instant};
+        // Remote sends may first land on an outgoing queue. Only retry peeks.
+        let started = Instant::now();
+        let mut delay = Duration::from_millis(100);
+        'verify: loop {
+            let mut cursor = mq::Cursor::open(&q.format)?;
+            loop {
+                let rows = cursor.page(500)?;
+                if let Some(h) = rows.iter().find(|h| h.key.id == id) {
+                    if same_payload(&self.read(q, h)?, m) {
+                        return Ok(());
+                    }
+                    break 'verify;
                 }
+                if started.elapsed() >= Duration::from_secs(60) {
+                    break 'verify;
+                }
+                if rows.len() < 500 {
+                    break;
+                }
+            }
+            if q.host == "." || started.elapsed() >= Duration::from_secs(5) {
                 break;
             }
-            if rows.len() < 500 {
-                break;
-            }
+            drop(cursor);
+            std::thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_secs(1));
         }
         Err(mq::Error::Invalid(
             "Salinan belum terverifikasi, sumber dipertahankan",

@@ -114,14 +114,39 @@ impl Session {
                 proceed = !name.trim().is_empty() && !pattern.trim().is_empty();
                 caption = "Save Folder";
             }
-            Dialog::RemoteQueue(q, mode) => {
-                ui.heading("Remote Queue Transaction Mode");
-                ui.label(&q.name);
-                ui.selectable_value(mode, None, "Read-only");
-                ui.selectable_value(mode, Some(false), "Nontransactional");
-                ui.selectable_value(mode, Some(true), "Transactional");
-                ui.label("Confirm the queue type with the server administrator. The setting lasts until this connection closes.");
-                caption = "Apply";
+            Dialog::RemoteQueue {
+                queue,
+                transactional,
+                count,
+                enable,
+            } => {
+                ui.heading("Remote queue check");
+                ui.strong(&queue.name);
+                ui.monospace(&queue.format);
+                let kind = if *transactional {
+                    "Transactional"
+                } else {
+                    "Nontransactional"
+                };
+                ui.label(format!("{kind} · {count} messages · peek available"));
+                if queue.directory_queue() {
+                    ui.label("Public queue · Directory properties and permissions available subject to access rights.");
+                } else {
+                    ui.label(
+                        "Direct connection · Manage queue settings and permissions on the host.",
+                    );
+                }
+                if *transactional {
+                    ui.label("Remote sends and copies are supported. Use a local connection for transactional receives and moves.");
+                }
+                if self.read_only {
+                    ui.label("Clear Read-only on the connection to enable writes.");
+                    proceed = false;
+                } else {
+                    ui.checkbox(enable, "Enable writes for this queue");
+                    ui.label("The worker checks the transaction mode again before each operation.");
+                    caption = "Apply";
+                }
             }
             Dialog::Subqueue(name, moving) => {
                 ui.heading(if *moving {
@@ -787,14 +812,12 @@ impl Session {
                 db.folders.insert(name.trim().into(), pattern.trim().into());
                 self.dispatch(Job::WriteViews(self.host.clone(), db));
             }
-            Dialog::RemoteQueue(q, mode) => {
-                if let Some(mode) = mode {
-                    self.remote_modes.insert(q.format, mode);
-                } else {
-                    self.remote_modes.remove(&q.format);
-                }
-                self.protect();
-            }
+            Dialog::RemoteQueue {
+                queue,
+                transactional,
+                enable,
+                ..
+            } => self.set_remote_mode(queue, enable.then_some(transactional)),
             Dialog::Subqueue(name, moving) => {
                 if moving {
                     self.review(Action::Subqueue(name));

@@ -42,6 +42,12 @@ jobs:
           $expected = if ($runtimePresent) { 0 } else { 2 }
           if ($probe.ExitCode -ne $expected) { throw "MSMQ runtime check returned $($probe.ExitCode), expected $expected" }
           Write-Host "MSMQ present before feature enable: $runtimePresent. Probe exit code: $($probe.ExitCode)."
+      - name: Smoke-test isolated lab before enabling MSMQ
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'dist\VitoExplorer.exe').Path
+          $app = Start-Process $exe -ArgumentList '--remote-lab','--smoke-test' -WorkingDirectory (Split-Path $exe) -PassThru
+          if (!$app.WaitForExit(60000) -or $app.ExitCode -ne 0) { throw "Remote lab smoke test failed" }
       - name: Enable MSMQ on the disposable runner
         shell: powershell
         run: |
@@ -88,4 +94,4 @@ jobs:
         run: |
           $exe = 'dist\VitoExplorer.exe'
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
-          gh release create $env:GITHUB_REF_NAME $exe --repo $env:GITHUB_REPOSITORY --verify-tag --title "VitoExplorer VE $env:GITHUB_REF_NAME" --notes "Portable Windows x64. Download and run VitoExplorer.exe directly. Requires the Windows MSMQ feature. SHA-256 $hash"
+          gh release create $env:GITHUB_REF_NAME $exe --repo $env:GITHUB_REPOSITORY --verify-tag --title "VitoExplorer VE $env:GITHUB_REF_NAME" --notes "Portable Windows x64. Download and run VitoExplorer.exe directly. Use --remote-lab for two simulated hosts without MSMQ. Live connections require Windows MSMQ. SHA-256 $hash"

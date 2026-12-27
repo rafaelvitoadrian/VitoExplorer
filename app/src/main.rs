@@ -16,6 +16,10 @@ fn main() -> eframe::Result<()> {
         core::w,
     };
 
+    if desktop::lab_mode() {
+        return desktop::run();
+    }
+
     // Load the Windows component from System32 and keep it loaded so the
     // delay-load helper resolves the same module during normal operation.
     let runtime = unsafe { LoadLibraryExW(w!("mqrt.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) };

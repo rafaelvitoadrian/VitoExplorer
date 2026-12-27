@@ -69,6 +69,12 @@ use std::{
 };
 use worker::*;
 
+pub fn lab_mode() -> bool {
+    static LAB: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::args_os().any(|a| a == "--remote-lab"));
+    *LAB
+}
+
 pub fn run() -> eframe::Result<()> {
     tracing_subscriber::fmt().init();
     let smoke = std::env::args_os().any(|a| a == "--smoke-test");
@@ -118,7 +124,12 @@ enum Dialog {
     Schema(Vec<SchemaRow>),
     Balance(Vec<Queue>),
     Folder(String, String),
-    RemoteQueue(Queue, Option<bool>),
+    RemoteQueue {
+        queue: Queue,
+        transactional: bool,
+        count: u32,
+        enable: bool,
+    },
     Outgoing(Queue, mq::OutgoingStatus),
     OpenNamed {
         name: String,
@@ -187,6 +198,7 @@ struct Session {
     other_destinations: Vec<Queue>,
     project: Option<Vec<String>>,
     remote_modes: BTreeMap<String, bool>,
+    fault: msmq_core::lab::Fault,
     named_queues: Vec<(String, bool)>,
     search: Option<SearchResults>,
     search_preview: Option<Box<Preview>>,
@@ -245,6 +257,7 @@ impl Session {
             other_destinations: Vec::new(),
             project: None,
             remote_modes: BTreeMap::new(),
+            fault: Default::default(),
             named_queues: vec![],
             search: None,
             search_preview: None,
@@ -346,6 +359,15 @@ impl Session {
             self.searching = false;
             match reply {
                 Ok(Update::Schema(rows)) => self.dialog = Some(Dialog::Schema(rows)),
+                Ok(Update::Remote(queue, transactional, count)) => {
+                    let enable = queue.remote_transactional == Some(transactional);
+                    self.dialog = Some(Dialog::RemoteQueue {
+                        queue,
+                        transactional,
+                        count,
+                        enable,
+                    });
+                }
                 Ok(Update::Project(hosts)) => self.project = Some(hosts),
                 Ok(Update::Search(results)) => {
                     self.search = Some(results);
@@ -635,7 +657,43 @@ impl Session {
         self.rebuild = true;
         self.activate((self.tab - usize::from(i < self.tab)).min(self.tabs.len() - 1));
     }
+    fn set_remote_mode(&mut self, queue: Queue, mode: Option<bool>) {
+        if let Some(tx) = mode {
+            self.remote_modes.insert(queue.format.clone(), tx);
+        } else {
+            self.remote_modes.remove(&queue.format);
+        }
+        let update = |q: &mut Queue| {
+            if q.format == queue.format {
+                q.remote_transactional = mode;
+            }
+        };
+        for entry in &mut self.entries {
+            update(&mut entry.queue);
+        }
+        for tab in &mut self.tabs {
+            if let Some(q) = &mut tab.queue {
+                update(q);
+            }
+        }
+        self.clipboard = None;
+        self.destination = None;
+        if let Some(q) = &mut self.queue
+            && q.format == queue.format
+        {
+            update(q);
+            self.load(self.page);
+        }
+        self.status = if mode.is_some() {
+            format!("Writes enabled for {}", queue.name)
+        } else {
+            format!("Read-only · {}", queue.name)
+        };
+    }
     fn protect(&mut self) {
+        if self.read_only {
+            self.remote_modes.clear();
+        }
         self.reset();
         self.queue = None;
         self.group = None;

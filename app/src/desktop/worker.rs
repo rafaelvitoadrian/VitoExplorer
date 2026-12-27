@@ -1,4 +1,7 @@
 use super::*;
+use msmq_core::lab::{Fault, Lab};
+use std::sync::{LazyLock, Mutex};
+static SIMULATION: LazyLock<Mutex<Lab>> = LazyLock::new(|| Mutex::new(Lab::default()));
 use msmq_core::{
     Backend, Windows,
     search::{Page, Position, Window},
@@ -32,6 +35,8 @@ pub enum Job {
     Apply(Plan),
     Create(String, bool),
     Properties(Queue),
+    Inspect(Queue),
+    Fault(String, Fault),
     Acl(Queue),
     ResolveAccount(String, Box<acl::Editor>),
     Export(Queue, Vec<Header>, Format),
@@ -82,6 +87,7 @@ pub enum Update {
     Review(Box<Plan>),
     Changed(String),
     Properties(Settings),
+    Remote(Queue, bool, u32),
     Acl(Box<acl::Editor>),
     Notice(String),
     Views(Library),
@@ -99,7 +105,8 @@ impl Worker {
         let (tx, requests) = mpsc::channel::<(Job, Arc<Progress>, bool)>();
         let (results, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _com = match mq::Apartment::enter() {
+            let simulation = lab_mode();
+            let _com = match (!simulation).then(mq::Apartment::enter).transpose() {
                 Ok(guard) => guard,
                 Err(e) => {
                     let _ = results.send(Err(e.to_string()));
@@ -109,8 +116,13 @@ impl Worker {
             };
             let mut pages = Pages::default();
             for (job, progress, read_only) in requests {
-                let reply =
-                    process(job, &mut pages, &progress, read_only).map_err(|e| e.to_string());
+                let reply = if simulation {
+                    let lab = SIMULATION.lock().expect("lab worker");
+                    simulate(&lab, job, &progress, read_only)
+                } else {
+                    process(job, &mut pages, &progress, read_only)
+                }
+                .map_err(|e| e.to_string());
                 if let Err(ref e) = reply {
                     tracing::warn!(error=%e,"MSMQ operation failed");
                 }
@@ -191,13 +203,14 @@ impl Pages {
                 .map(|(_, expr)| msmq_core::column::Column::parse(expr))
                 .collect::<msmq_core::Result<Vec<_>>>()?;
             for h in &rows {
-                values.push(column_values(&q, h, &view, &queries)?.0);
+                values.push(column_values(&Windows, &q, h, &view, &queries)?.0);
             }
         }
         Ok(Update::Rows(rows, index, values, transactional))
     }
 }
 fn column_values(
+    backend: &impl Backend,
     q: &Queue,
     header: &Header,
     view: &View,
@@ -208,7 +221,7 @@ fn column_values(
     let extension = columns.iter().any(|c| c.source == Source::Extension);
     let mut incomplete = false;
     let message = if body && header.size <= 65536 || extension && header.extension_size <= 65536 {
-        match Windows.read(q, header) {
+        match backend.read(q, header) {
             Ok(message) => Some(message),
             Err(mq::Error::Native(_, code)) if matches!(code as u32, 0xc00e0088 | 0xc00e001d) => {
                 None
@@ -240,6 +253,8 @@ fn column_values(
     Ok((values, incomplete))
 }
 fn search(
+    backend: &impl Backend,
+    mut read_page: impl FnMut() -> mq::Result<Vec<Header>>,
     q: &Queue,
     view: &View,
     query: String,
@@ -252,7 +267,6 @@ fn search(
         .iter()
         .map(|(_, expr)| msmq_core::column::Column::parse(expr))
         .collect::<msmq_core::Result<Vec<_>>>()?;
-    let mut cursor = mq::Cursor::open(&q.format)?;
     let mut window = Window::new(page);
     let mut results = SearchResults {
         query,
@@ -268,13 +282,13 @@ fn search(
         if progress.cancelled() {
             break;
         }
-        let page = cursor.page(500)?;
+        let page = read_page()?;
         let end = page.len() < 500;
         for header in page {
             if progress.cancelled() {
                 break 'scan;
             }
-            let (values, incomplete) = column_values(q, &header, view, &columns)?;
+            let (values, incomplete) = column_values(backend, q, &header, view, &columns)?;
             results.incomplete += usize::from(incomplete);
             if view.includes(&header, results.scanned, &values, &results.query) {
                 results.matches += 1;
@@ -351,7 +365,6 @@ fn process(
             exchange::write(&file, &bytes)?;
             Update::Notice(format!("Saved {}", file.display()))
         }
-        Job::Acl(q) => Update::Acl(Box::new(acl::Editor::new(b.permissions(&q)?))),
         Job::ResolveAccount(host, mut editor) => {
             editor.error = editor
                 .resolve(&host)
@@ -708,35 +721,19 @@ fn process(
             )
         }
         Job::Search(q, view, query, page) => {
-            Update::Search(search(&q, &view, query, page, progress)?)
-        }
-        Job::SearchPreview(q, h, mode) => {
-            Update::SearchPreview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
+            let mut cursor = mq::Cursor::open(&q.format)?;
+            Update::Search(search(
+                &b,
+                || cursor.page(500),
+                &q,
+                &view,
+                query,
+                page,
+                progress,
+            )?)
         }
         Job::Page(q, index, view) => pages.load(q, index, view)?,
-        Job::Preview(q, h, mode) => {
-            Update::Preview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
-        }
-        Job::SubmitText(mut r, mode) => {
-            let (Action::Send(m) | Action::Replace(m)) = &mut r.action else {
-                return Err(Error::Refused("Expected message"));
-            };
-            m.body = mode.encode(std::mem::take(&mut m.body))?;
-            m.header.size = m.body.len() as u32;
-            Update::Review(Box::new(msmq_core::prepare(&b, r)?))
-        }
-        Job::Review(r) => Update::Review(Box::new(msmq_core::prepare(&b, r)?)),
-        Job::Apply(plan) => {
-            pages.cursor = None;
-            msmq_core::execute_with_progress(&b, plan, read_only, progress)?;
-            if progress.sent() > 0 {
-                return Ok(Update::Changed(format!(
-                    "{} pesan diproses",
-                    progress.sent()
-                )));
-            }
-            Update::Changed("Operasi selesai. Periksa jumlah terbaru.".into())
-        }
+        Job::Fault(..) => return Err(Error::Refused("Simulation is disabled")),
         Job::Create(path, transactional) => {
             if read_only {
                 return Err(Error::Refused("Koneksi read-only"));
@@ -744,7 +741,12 @@ fn process(
             mq::create(&path, transactional)?;
             Update::Changed(format!("Dibuat {path}"))
         }
-        Job::Properties(q) => Update::Properties(b.settings(&q)?),
+        other => {
+            if matches!(other, Job::Apply(_)) {
+                pages.cursor = None;
+            }
+            return common(&b, other, progress, read_only);
+        }
     })
 }
 fn resolve_format(host: &str, name: &str, private: bool) -> String {
@@ -874,4 +876,165 @@ fn tree(
         add("Subqueue", name, format);
     }
     Update::Tree(entries, errors.join("  "))
+}
+
+fn common(
+    b: &impl Backend,
+    job: Job,
+    progress: &Progress,
+    read_only: bool,
+) -> msmq_core::Result<Update> {
+    use msmq_core::Error;
+    Ok(match job {
+        Job::Inspect(mut q) => {
+            let declared = q.remote_transactional.take();
+            let tx = b.settings(&q)?.transactional;
+            let count = b.count(&q)?;
+            q.remote_transactional = declared;
+            Update::Remote(q, tx, count)
+        }
+        Job::Properties(q) if q.host != "." && !q.directory_queue() => {
+            return common(b, Job::Inspect(q), progress, read_only);
+        }
+        Job::Properties(q) => Update::Properties(b.settings(&q)?),
+        Job::Acl(q) => Update::Acl(Box::new(acl::Editor::new(b.permissions(&q)?))),
+        Job::SearchPreview(q, h, mode) => {
+            Update::SearchPreview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
+        }
+        Job::Preview(q, h, mode) => {
+            Update::Preview(Box::new(Preview::decode(b.read(&q, &h)?, mode)))
+        }
+        Job::SubmitText(mut r, mode) => {
+            let (Action::Send(m) | Action::Replace(m)) = &mut r.action else {
+                return Err(Error::Refused("Expected message"));
+            };
+            m.body = mode.encode(std::mem::take(&mut m.body))?;
+            m.header.size = m.body.len() as u32;
+            Update::Review(Box::new(msmq_core::prepare(b, r)?))
+        }
+        Job::Review(r) => Update::Review(Box::new(msmq_core::prepare(b, r)?)),
+        Job::Apply(plan) => {
+            msmq_core::execute_with_progress(b, plan, read_only, progress)?;
+            if progress.sent() > 0 {
+                return Ok(Update::Changed(format!(
+                    "{} pesan diproses",
+                    progress.sent()
+                )));
+            }
+            Update::Changed("Operasi selesai. Periksa jumlah terbaru.".into())
+        }
+
+        _ => {
+            return Err(Error::Refused(
+                "This operation is unavailable in the remote lab",
+            ));
+        }
+    })
+}
+
+fn inventory(
+    lab: &Lab,
+    host: &str,
+    read_only: bool,
+    modes: &BTreeMap<String, bool>,
+) -> (Vec<Entry>, String) {
+    let mut entries = vec![];
+    let mut errors = vec![];
+    for (private, group) in [(true, "Private"), (false, "Public")] {
+        match lab.list(host, private) {
+            Ok(list) => {
+                for (mut queue, count, size) in list {
+                    queue.read_only = read_only;
+                    queue.remote_transactional = modes.get(&queue.format).copied();
+                    entries.push(Entry {
+                        group,
+                        queue,
+                        stats: Some((count, size)),
+                        error: String::new(),
+                    });
+                }
+            }
+            Err(error) => errors.push(format!("{group}: {error}")),
+        }
+    }
+    (entries, errors.join("  "))
+}
+
+fn simulate(
+    lab: &Lab,
+    job: Job,
+    progress: &Progress,
+    read_only: bool,
+) -> msmq_core::Result<Update> {
+    use msmq_core::Error;
+    Ok(match job {
+        Job::Fault(host, fault) => {
+            lab.set_fault(&host, fault)?;
+            Update::Changed(format!("Simulation · {host} · {fault:?}"))
+        }
+        Job::Refresh(host, _, modes, _) => {
+            let (entries, errors) = inventory(lab, &host, read_only, &modes);
+            Update::Tree(entries, errors)
+        }
+        Job::ReadViews(_) => Update::Views(Library::default()),
+        Job::WriteViews(_, db) => {
+            db.validate()?;
+            Update::Views(db)
+        }
+        Job::OpenNamed(host, leaf, private, modes) => {
+            let name = mq::path(&host, &leaf, private)?;
+            let (rows, _) = inventory(lab, &host, read_only, &modes);
+            let found = rows
+                .into_iter()
+                .find(|e| e.queue.name.eq_ignore_ascii_case(&name))
+                .ok_or(Error::Refused("Queue missing or inaccessible in lab"))?;
+            Update::Opened(found, leaf, private)
+        }
+        Job::Create(path, transactional) => {
+            if read_only {
+                return Err(Error::Refused("Read-only connection"));
+            }
+            let (host, leaf) = path
+                .split_once('\\')
+                .ok_or(Error::Refused("Invalid public queue name"))?;
+            lab.create(host, leaf, false, transactional)?;
+            Update::Changed(format!("Created simulated public queue {path}"))
+        }
+        Job::Page(q, index, view) => {
+            view.validate()?;
+            let rows = lab.page(&q, index * view.limit, view.limit)?;
+            let queries = view
+                .custom
+                .iter()
+                .map(|(_, expr)| msmq_core::column::Column::parse(expr))
+                .collect::<msmq_core::Result<Vec<_>>>()?;
+            let mut values = vec![];
+            for h in &rows {
+                values.push(column_values(lab, &q, h, &view, &queries)?.0);
+            }
+            Update::Rows(rows, index, values, Some(lab.settings(&q)?.transactional))
+        }
+        Job::Search(q, view, query, page) => {
+            let mut offset = 0;
+            Update::Search(search(
+                lab,
+                || {
+                    let rows = lab.page(&q, offset, 500)?;
+                    offset += rows.len();
+                    Ok(rows)
+                },
+                &q,
+                &view,
+                query,
+                page,
+                progress,
+            )?)
+        }
+        Job::ResolveAccount(_, mut editor) => {
+            editor.error =
+                "Lab accounts use simulated SDDL only. Windows lookup is disabled.".into();
+            Update::Acl(editor)
+        }
+        other => return common(lab, other, progress, read_only),
+    })
 }

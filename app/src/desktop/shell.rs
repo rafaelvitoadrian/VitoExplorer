@@ -1,5 +1,6 @@
 use super::*;
 use egui::Key;
+use msmq_core::lab::{Fault, HOSTS};
 
 impl App {
     pub(super) fn new(ctx: &egui::Context, smoke: bool) -> Self {
@@ -8,7 +9,14 @@ impl App {
             show_body: true,
             connect: false,
             dock: layout(1, true),
-            sessions: vec![Session::new(ctx, ".".into(), !smoke)],
+            sessions: if lab_mode() {
+                HOSTS
+                    .iter()
+                    .map(|host| Session::new(ctx, (*host).into(), true))
+                    .collect()
+            } else {
+                vec![Session::new(ctx, ".".into(), !smoke)]
+            },
             host: String::new(),
             active: 0,
             smoke,
@@ -52,13 +60,21 @@ impl App {
             ui.spacing_mut().item_spacing.x = 13.;
             ui.add_enabled_ui(ready, |ui| {
                 ui.menu_button("File", |ui| {
-                    if item(ui, "Add Computer…", "", true) {
+                    if item(ui, "Add Computer…", "", !lab_mode()) {
                         self.connect = true
                     }
-                    if item(ui, "Open Project…", "", true) {
+                    if !lab_mode()
+                        && item(ui, "Remote Queue Lab…", "", true)
+                        && let Err(error) = std::env::current_exe().and_then(|exe| {
+                            std::process::Command::new(exe).arg("--remote-lab").spawn()
+                        })
+                    {
+                        s.status = error.to_string();
+                    }
+                    if item(ui, "Open Project…", "", !lab_mode()) {
                         s.dispatch(Job::LoadProject);
                     }
-                    if item(ui, "Save Project…", "", true) {
+                    if item(ui, "Save Project…", "", !lab_mode()) {
                         s.dispatch(Job::SaveProject(hosts));
                     }
                     if item(ui, "New Window", "Ctrl+N", true) {
@@ -185,7 +201,7 @@ impl App {
                 if icon(ui, Icon::Refresh, "Refresh queues", !s.busy) {
                     s.refresh()
                 }
-                if icon(ui, Icon::Add, "Add Computer", true) {
+                if icon(ui, Icon::Add, "Add Computer", !lab_mode()) {
                     self.connect = true
                 }
                 if icon(ui, Icon::Tab, "New Tab  Ctrl+T", !s.busy) {
@@ -224,7 +240,7 @@ impl App {
                                 change = Some(index)
                             }
                             r.context_menu(|ui| {
-                                if item(ui, "Add Computer…", "", true) {
+                                if item(ui, "Add Computer…", "", !lab_mode()) {
                                     self.connect = true
                                 }
                                 if item(ui, "Refresh", "F5", !s.busy) {
@@ -235,6 +251,7 @@ impl App {
                                     "Remove Computer",
                                     "",
                                     switch_allowed
+                                        && !lab_mode()
                                         && s.host != "."
                                         && !s.busy
                                         && s.dialog.is_none(),
@@ -297,6 +314,10 @@ impl App {
         egui::TopBottomPanel::top("menu")
             .frame(egui::Frame::NONE.fill(BASE).inner_margin(2))
             .show(ctx, |ui| self.menu(ui));
+        if lab_mode() {
+            egui::TopBottomPanel::top("simulation")
+                .show(ctx, |ui| self.sessions[self.active].lab_controls(ui));
+        }
         egui::TopBottomPanel::bottom("status")
             .frame(egui::Frame::NONE.fill(BASE).inner_margin(3))
             .show(ctx, |ui| self.sessions[self.active].status_bar(ui));
@@ -324,8 +345,9 @@ impl App {
             .as_ref()
             .map_or_else(|| "Queues".to_string(), |q| short(q).to_owned());
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{title} at {} (MSMQ) - VitoExplorer VE",
-            computer(&s.host)
+            "{title} at {} ({}) - VitoExplorer VE",
+            computer(&s.host),
+            if lab_mode() { "SIMULATION" } else { "MSMQ" }
         )));
         if std::mem::take(&mut s.rebuild) {
             self.dock = layout(s.tabs.len(), self.show_body)
@@ -351,6 +373,36 @@ impl App {
     }
 }
 impl Session {
+    fn lab_controls(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(Color32::GOLD, RichText::new("REMOTE QUEUE LAB").strong());
+            ui.label("In-memory simulation");
+            ui.separator();
+            ui.strong(&self.host);
+            ui.add_enabled_ui(!self.busy && self.dialog.is_none(), |ui| {
+                let before = self.fault;
+                for (fault, title) in [
+                    (Fault::Healthy, "Online"),
+                    (Fault::Offline, "Offline"),
+                    (Fault::Denied, "Access denied"),
+                    (Fault::DirectoryDown, "AD offline"),
+                    (Fault::LostReceipt, "Lose move receipt"),
+                ] {
+                    ui.selectable_value(&mut self.fault, fault, title);
+                }
+                if before != self.fault {
+                    self.dispatch(Job::Fault(self.host.clone(), self.fault));
+                }
+            });
+        });
+        ui.label(match self.fault {
+                    Fault::Healthy=>"Try test_orders → test_inbox. Clear Read-only, then right-click each queue → Check Remote Queue → Enable writes.",
+                    Fault::Offline=>"Server unreachable. Select Online to reconnect.",
+                    Fault::Denied=>"Access denied for this server. Select Online to restore access.",
+                    Fault::DirectoryDown=>"Public discovery is unavailable. Private queues remain accessible.",
+                    Fault::LostReceipt=>"Move to this server to simulate a lost receipt. Inspect both copies before repeating.",
+                });
+    }
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 9.;
@@ -437,6 +489,9 @@ impl Session {
             ("Journal", "Journals"),
             ("Subqueue", "Subqueues"),
         ] {
+            if lab_mode() && !matches!(group, "Private" | "Public") {
+                continue;
+            }
             if group == "Public"
                 && !self.entries.iter().any(|e| e.group == group)
                 && self.diagnostics.contains("Public:")
@@ -447,7 +502,7 @@ impl Session {
             let header = egui::collapsing_header::CollapsingState::load_with_default_open(
                 ui.ctx(),
                 id,
-                group == "Private",
+                group == "Private" || lab_mode() && group == "Public",
             )
             .show_header(ui, |ui| {
                 glyph(ui, Icon::Folder);

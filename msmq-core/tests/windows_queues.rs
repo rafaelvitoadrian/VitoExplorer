@@ -246,3 +246,48 @@ fn live_bulk_search_paging_and_concurrent_changes() {
     assert!(search(Page::After(last)).rows.is_empty());
     assert_eq!(Windows.count(&queue.0).unwrap(), 10_001);
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn private_remote_path_via_local_computer_name() {
+    let _apartment = mq::Apartment::enter().unwrap();
+    let host = std::env::var("COMPUTERNAME").unwrap();
+    for tx in [false, true] {
+        let fixture = Fixture::new(tx);
+        let leaf = fixture.0.name.rsplit('\\').next().unwrap();
+        let name = mq::path(&host, leaf, true).unwrap();
+        let mut remote = Queue {
+            host: host.clone(),
+            format: format!("DIRECT=OS:{name}"),
+            name,
+            read_only: false,
+            remote_transactional: None,
+        };
+        let detected = Windows.settings(&remote).unwrap().transactional;
+        assert_eq!(detected, tx);
+        let request = |q: &Queue, action| Request {
+            queue: q.clone(),
+            selection: vec![],
+            action,
+        };
+        assert!(prepare(&Windows, request(&remote, Action::Send(Message::default()))).is_err());
+        remote.remote_transactional = Some(!tx);
+        assert!(prepare(&Windows, request(&remote, Action::Send(Message::default()))).is_err());
+        remote.remote_transactional = Some(detected);
+        let message = Message {
+            body: b"remote loopback".to_vec(),
+            ..Message::default()
+        };
+        let plan = prepare(&Windows, request(&remote, Action::Send(message.clone()))).unwrap();
+        execute(&Windows, plan, false).unwrap();
+        let h = fixture.rows().pop().unwrap();
+        assert_eq!(Windows.read(&remote, &h).unwrap().body, message.body);
+        let purge = prepare(&Windows, request(&remote, Action::Purge));
+        if tx {
+            assert!(purge.is_err());
+        } else {
+            execute(&Windows, purge.unwrap(), false).unwrap();
+            assert!(fixture.rows().is_empty());
+        }
+    }
+}
