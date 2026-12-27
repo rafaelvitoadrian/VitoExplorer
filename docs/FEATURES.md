@@ -439,7 +439,7 @@ Domain test on an isolated domain-integrated Windows machine with appropriate MS
 
 - [x] Mock memeriksa penolakan purge saat ID berubah walaupun jumlah tetap, termasuk pembatalan sebelum receive. Purge membaca ulang daftar lookup ID dan message ID saat konfirmasi, lalu menghapus hanya ID yang ditinjau. Pada queue transactional semua receive menggunakan satu transaksi. Nontransactional dapat berhenti setelah sebagian pesan dihapus.
 - [x] Pengujian file mencakup kegagalan saat menulis, tujuan yang sudah ada, dan arsip terpotong. Backup membandingkan urutan ID pada dua pemindaian peek sebelum menerbitkan file. Ini mendeteksi perbedaan yang terlihat di kedua pemindaian. Produsen dan konsumen tetap berjalan selama prosesnya.
-- [ ] Pengujian Windows MSMQ atas pergantian pesan oleh thread lain, backup, restore dan purge pada kedua tipe queue. **BELUM TERVERIFIKASI** saat commit implementasi.
+- [x] Pengujian Windows MSMQ atas pergantian pesan oleh thread lain, backup, restore dan purge pada kedua tipe queue. Penggantian terjadi di antara review dan eksekusi purge.
 
 ### Pencarian dan editor
 
@@ -450,6 +450,9 @@ Domain test on an isolated domain-integrated Windows machine with appropriate MS
 
 - [x] Implementasi pemeriksaan nama akun Windows melalui LookupAccountNameW pada worker, penyusunan izin Allow per hak akses, perbandingan DACL dan konfirmasi dengan pemeriksaan ulang. Pengguna mengetik nama akun atau grup. Penelusuran seluruh direktori pengguna dan grup belum tersedia.
 - [x] Pemeriksaan lokal menghasilkan 40 tes core dan 2 tes sys lulus. Clippy untuk target Windows MSVC dan actionlint lulus.
-- [ ] Verifikasi akun Windows pada runner. Akun domain remote **BELUM TERVERIFIKASI**.
+- [x] Verifikasi akun Windows lokal, penolakan nama akun yang tidak ditemukan dan penyusunan izin di runner. Akun domain remote **BELUM TERVERIFIKASI**.
 
-Uji tambahan setelah tag v0.7.0 memakai Bulk Paste dari msmq-core untuk mengirim 10.000 salinan pada antrean uji privat. Uji menjalankan pencarian dengan 10.001 hasil, mengganti pesan pada thread lain, lalu memeriksa lagi halaman terakhir. Hasil runner dicatat setelah proses selesai.
+Uji tambahan setelah tag v0.7.0 memakai Bulk Paste dari msmq-core untuk mengirim 10.000 salinan pada antrean uji privat. Uji menjalankan pencarian dengan 10.001 hasil, mengganti pesan pada thread lain, lalu memeriksa lagi halaman terakhir. Runner mengirim 10.000 salinan dalam 3,976 detik dan memeriksa ulang hasil setelah pergantian pesan pada queue.
+
+
+[Run rilis Windows v0.7.0](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52027596876) pada 3820641 menghasilkan 65 tes lulus, 0 gagal, termasuk 10 tes MSMQ asli. Smoke test EXE portabel lulus. Unduhan publik 13.446.656 byte memiliki SHA-256 `94726c88506bd8db0af79d6332cd337f4a8df5b634ad184eeeac07a4e6b2a9da`. [Run setelah penambahan tes beban](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52027725961) pada b02d5a2 menghasilkan 66 tes lulus, 0 gagal. Tiga pengujian deployment untuk AD dan remote masih dilewati. Pengujian satu mesin belum mencakup operasi lintas host, beban berdurasi panjang, atau drag-and-drop fisik lintas DPI.
