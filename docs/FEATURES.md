@@ -466,8 +466,12 @@ Sumber kebutuhan P0 dan P1 berupa permintaan pengguna untuk mereplikasi operasi 
 - [x] P0 · Uji dua mode private queue dengan DIRECT=OS melalui nama komputer pada mesin Windows yang sama.
 - [ ] P0/P1 · Dua komputer Windows terpisah, replikasi AD, ACL akun domain dan operasi public queue di domain asli **BELUM TERVERIFIKASI**.
 
-- [ ] P0 · Uji gabungan Windows melalui MappedPair. Nama public dan private logis dipetakan ke dua fixture private test_ yang dibuat sendiri. Transport, konfigurasi dan penyimpanan pesan menggunakan MSMQ asli di satu mesin.
-- [ ] P0 · Dua tes worker UI untuk alur pemeriksaan, konfirmasi, pengiriman dan fallback nama public saat direktori tidak tersedia.
+- [x] P0 · Uji gabungan Windows melalui MappedPair. Nama public dan private logis dipetakan ke dua fixture private test_ yang dibuat sendiri. Transport, konfigurasi dan penyimpanan pesan menggunakan MSMQ asli di satu mesin.
+- [x] P0 · Dua tes worker UI untuk alur pemeriksaan, konfirmasi, pengiriman dan fallback nama public saat direktori tidak tersedia.
 - [ ] P0 · Reproduksi manual [langkah di README](../README.md#mencoba-dua-server-tanpa-active-directory) dan pilihan masuk lab melalui dialog ketika runtime tidak tersedia **BELUM TERVERIFIKASI**.
 
 [Run awal Windows 02fdd05](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52066756935) lulus pada tahap pembukaan EXE lab dan suite MSMQ asli, termasuk kirim, peek, pemeriksaan mode dan kebijakan purge private melalui nama komputer sendiri. Pemeriksaan lokal lanjutan menghasilkan 50 tes lulus, termasuk 8 skenario lab. Clippy Linux dan target Windows MSVC, fmt dan actionlint lulus.
+
+[Run tag v0.8.0](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52067288053) dan [run main](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52067287804) pada eb8e2f3 berhasil. Run tag menghasilkan **78 tes lulus dan 0 gagal**. Rinciannya 40 tes core, 8 skenario simulasi, 3 tes sys, 14 tes aplikasi dan 13 tes dengan MSMQ aktif (8 sys dan 5 core). Tiga tes deployment AD dan remote tetap dilewati. Uji melalui nama komputer sendiri mencakup copy dua arah. Uji gabungan menjalankan konfigurasi, send, copy, move dua arah, purge dan penolakan operasi transactional yang tidak didukung.
+
+Kedua smoke test EXE lulus. Sebelum mengaktifkan MSMQ, runner membuka dua jendela lab dan memeriksa dua server read-only dengan empat queue berisi satu pesan per server. Runtime mqrt.dll sudah ada di runner. Pemeriksaan berkas unduhan mengonfirmasi delay-load mqrt.dll dan tidak menemukan impor dinamis Visual C++ Redistributable. [EXE publik x64](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v0.8.0/VitoExplorer.exe) berukuran 13.602.304 byte. SHA-256 `6660e1c0170d23e454184fe075c97287006d12381a9e47633b2ba7ed42113624` cocok dengan catatan rilis.
