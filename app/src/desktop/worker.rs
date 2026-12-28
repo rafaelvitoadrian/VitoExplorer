@@ -28,7 +28,7 @@ pub enum Job {
     Report(String),
     Protected(Plan),
     Compare(Queue, Box<[Header; 2]>),
-    Diagnostics(Queue),
+    Diagnostics(Queue, Option<u32>),
 
     Private(Box<msmq_core::admin::Request>),
     Refresh(String, bool, BTreeMap<String, bool>, Vec<(String, bool)>),
@@ -414,20 +414,7 @@ fn process(
                 return Ok(Update::Notice("Cancelled before backup".into()));
             };
             pages.cursor = None;
-            msmq_core::backup::save_queue(&path, plan.queue(), progress)?;
-            let backup = msmq_core::backup::Backup::inspect_with_progress(&path, progress)?;
-            let mut keys = Vec::new();
-            backup.restore_with_progress(progress, |msg| {
-                keys.push(msg.header.key);
-                Ok(())
-            })?;
-            if !plan.matches_backup(&keys) {
-                return Err(Error::Refused(
-                    "Backup differs from reviewed messages. No deletion.",
-                ));
-            }
-            progress.check()?;
-            msmq_core::execute_with_progress(&b, plan, read_only, progress)?;
+            msmq_core::backup::execute_protected(&path, plan, read_only, progress)?;
             Update::Changed(format!("Completed · verified backup {}", path.display()))
         }
         Job::LoadProject => {
@@ -983,7 +970,7 @@ fn common(
 ) -> msmq_core::Result<Update> {
     use msmq_core::Error;
     Ok(match job {
-        Job::Diagnostics(q) => {
+        Job::Diagnostics(q, size) => {
             let mut report = format!("{}\n{}\n", q.name, q.format);
             let mut line = |label: &str, res: mq::Result<String>| {
                 report.push_str(&format!(
@@ -1004,6 +991,30 @@ fn common(
                 }),
             );
             line("Identity", b.identity(&q));
+            if q.host == "." || q.directory_queue() || lab_mode() {
+                line(
+                    "Storage quota",
+                    b.settings(&q).map(|s| {
+                        let quota = u64::from(s.quota_kb) * 1024;
+                        if let Some(size) = size
+                            && quota > 0
+                        {
+                            let percent = 100.0 * f64::from(size) / quota as f64;
+                            format!(
+                                "{} KiB · {percent:.1}% used at last refresh {}",
+                                s.quota_kb,
+                                if percent >= 85.0 {
+                                    "· WARNING near quota"
+                                } else {
+                                    ""
+                                }
+                            )
+                        } else {
+                            format!("{} KiB", s.quota_kb)
+                        }
+                    }),
+                );
+            }
             if q.host == "." || q.directory_queue() {
                 line("Read permissions", b.permissions(&q).map(|_| "OK".into()));
             }

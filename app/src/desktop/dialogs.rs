@@ -62,6 +62,29 @@ impl Session {
         let mut follow = None;
         let mut caption = "Continue";
         match dialog {
+            Dialog::Profile(alias, auto, seconds) => {
+                ui.heading("Connection Profile");
+                ui.strong(computer(&self.host));
+                ui.label("Display name");
+                ui.text_edit_singleline(alias);
+                ui.checkbox(auto, "Auto refresh and retry inventory");
+                ui.add(
+                    egui::DragValue::new(seconds)
+                        .range(1..=3600)
+                        .suffix(" seconds"),
+                );
+                ui.label("Saved per computer. Connections always start read-only. Credentials and write permissions are not saved.");
+                proceed = alias.len() <= 64 && !alias.chars().any(char::is_control);
+                caption = "Save";
+            }
+            Dialog::Unlock(input) => {
+                let name = computer(&self.host);
+                ui.heading("Enable production writes");
+                ui.label(format!("Type {name} to unlock this connection. Destructive operations still require review."));
+                ui.text_edit_singleline(input);
+                proceed = !name.is_empty() && input == &name;
+                caption = "Unlock";
+            }
             Dialog::Monitor => {
                 self.monitor_panel(ui);
                 caption = "Export report";
@@ -79,7 +102,7 @@ impl Session {
             Dialog::OperationError(message) => {
                 ui.heading("Operation did not complete normally");
                 ui.strong(&self.host);
-                ui.colored_label(Color32::GOLD, message.as_str());
+                ui.colored_label(look::gold(), message.as_str());
                 ui.label("No automatic retry. If the response was lost or commit is uncertain, refresh the affected queues and verify the result before retrying.");
                 proceed = false;
             }
@@ -482,7 +505,7 @@ impl Session {
                 }
                 ui.label("Values are calculated for UTF-8 bodies up to 64 KiB on this page.");
                 if let Err(e) = v.validate() {
-                    ui.colored_label(Color32::GOLD, e.to_string());
+                    ui.colored_label(look::gold(), e.to_string());
                     proceed = false;
                 }
                 caption = "Apply";
@@ -851,6 +874,17 @@ impl Session {
             return;
         }
         match dialog {
+            Dialog::Profile(alias, auto, seconds) => {
+                let mut db = self.db.clone();
+                db.profile = Some((alias.trim().to_string(), auto, seconds));
+                self.dispatch(Job::WriteViews(self.host.clone(), db));
+            }
+            Dialog::Unlock(input) => {
+                if !input.is_empty() && input == computer(&self.host) {
+                    self.read_only = false;
+                    self.protect();
+                }
+            }
             Dialog::Monitor => self.dispatch(Job::Report(self.report())),
             Dialog::Report(body) => self.dispatch(Job::Report(body)),
             Dialog::OperationError(_) => {}

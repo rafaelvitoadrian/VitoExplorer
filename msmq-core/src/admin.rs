@@ -49,6 +49,29 @@ pub enum Reply {
     Done,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Envelope {
+    pub version: String,
+    pub request: Request,
+}
+impl Envelope {
+    pub fn new(request: Request) -> Self {
+        Self {
+            version: env!("CARGO_PKG_VERSION").into(),
+            request,
+        }
+    }
+    pub fn checked(self) -> Result<Request> {
+        if self.version != env!("CARGO_PKG_VERSION") {
+            return Err(Error::Invalid(
+                "Different VE versions. Use the same portable EXE on both hosts.",
+            ));
+        }
+        self.request.validate(false)?;
+        Ok(self.request)
+    }
+}
 impl Request {
     pub fn writes(&self) -> bool {
         !matches!(self.operation, Operation::Inspect { .. })

@@ -181,6 +181,16 @@ impl Plan {
     pub fn matches_backup(&self, keys: &[Key]) -> bool {
         self.backup_eligible() && self.purge_keys == keys
     }
+    pub fn progress_total(&self) -> usize {
+        match &self.request.action {
+            Action::Bulk { repetitions, .. } => {
+                self.request.selection.len().saturating_mul(*repetitions)
+            }
+            Action::Purge => self.purge_keys.len(),
+            Action::RestoreBackup(b) => b.count() as usize,
+            _ => self.request.selection.len(),
+        }
+    }
     pub fn operation(&self) -> &'static str {
         match self.request.action {
             Action::Move(_) => "move",

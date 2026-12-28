@@ -120,6 +120,15 @@ impl App {
                     ui.separator();
                     s.view_menu(ui);
                     ui.separator();
+                    let mut daylight = light();
+                    if ui.checkbox(&mut daylight, "Light theme").changed() {
+                        apply_theme(ui.ctx(), daylight);
+                    }
+                    if item(ui, "Save panel visibility and theme", "", true) {
+                        let mut db = s.db.clone();
+                        db.appearance = Some((self.show_servers, self.show_body, light()));
+                        s.dispatch(Job::WriteViews(s.host.clone(), db));
+                    }
                     ui.checkbox(&mut self.show_servers, "Servers");
                     if ui.checkbox(&mut self.show_body, "Message Body").changed() {
                         s.rebuild = true;
@@ -244,7 +253,12 @@ impl App {
                             } else {
                                 "✓"
                             };
-                            let label = format!("{health}  {label}");
+                            let label = match &s.db.profile {
+                                Some((alias, _, _)) if !alias.is_empty() => {
+                                    format!("{health}  {alias} · {name}")
+                                }
+                                _ => format!("{health}  {label}"),
+                            };
                             let r = ui
                                 .horizontal(|ui| {
                                     glyph(ui, Icon::Server);
@@ -334,6 +348,12 @@ impl App {
                 }
             }
         }
+        if let Some((servers, body, light)) = self.sessions[self.active].monitor.appearance.take() {
+            self.show_servers = servers;
+            self.show_body = body;
+            self.sessions[self.active].rebuild = true;
+            apply_theme(ctx, light);
+        }
         if let Some(hosts) = self.sessions[self.active].project.take() {
             for host in hosts {
                 if self.sessions.len() >= 32 {
@@ -349,18 +369,22 @@ impl App {
             }
         }
         egui::TopBottomPanel::top("menu")
-            .frame(egui::Frame::NONE.fill(BASE).inner_margin(2))
+            .frame(egui::Frame::NONE.fill(look::base()).inner_margin(2))
             .show(ctx, |ui| self.menu(ui));
         if lab_mode() {
             egui::TopBottomPanel::top("simulation")
                 .show(ctx, |ui| self.sessions[self.active].lab_controls(ui));
         }
         egui::TopBottomPanel::bottom("status")
-            .frame(egui::Frame::NONE.fill(BASE).inner_margin(3))
+            .frame(egui::Frame::NONE.fill(look::base()).inner_margin(3))
             .show(ctx, |ui| self.sessions[self.active].status_bar(ui));
         if self.show_servers {
             egui::SidePanel::left("servers")
-                .frame(egui::Frame::NONE.fill(BASE).stroke((1., EDGE)))
+                .frame(
+                    egui::Frame::NONE
+                        .fill(look::base())
+                        .stroke((1., look::edge())),
+                )
                 .default_width(284.)
                 .width_range(190. ..=520.)
                 .resizable(true)
@@ -393,7 +417,7 @@ impl App {
             self.dock.set_active_tab(indices)
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(BASE))
+            .frame(egui::Frame::NONE.fill(look::base()))
             .show(ctx, |ui| {
                 DockArea::new(&mut self.dock)
                     .style(dock_style(ui))
@@ -412,7 +436,7 @@ impl App {
 impl Session {
     fn lab_controls(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(Color32::GOLD, RichText::new("REMOTE QUEUE LAB").strong());
+            ui.colored_label(look::gold(), RichText::new("REMOTE QUEUE LAB").strong());
             ui.label("In-memory simulation");
             ui.separator();
             ui.strong(&self.host);
@@ -490,8 +514,12 @@ impl Session {
                 )
                 .changed()
             {
-                self.protect();
+                if !self.read_only && self.db.production{
+                    self.read_only=true;
+                    self.dialog=Some(Dialog::Unlock(String::new()));
+                }else{self.protect();}
             }
+            if self.db.production {ui.colored_label(look::gold(),"PRODUCTION");}
             if self.busy {
                 ui.spinner();
                 if self.monitor.can_detach && !self.monitor.detached && self.monitor.started.is_some_and(|t|t.elapsed().as_secs()>=15)
@@ -509,7 +537,10 @@ impl Session {
                     }
                 }
                 if self.bulk {
-                    ui.label(format!("Processed {}", self.worker.progress.sent()));
+                    let processed=self.worker.progress.sent();
+                    if self.monitor.total>0 {
+                        ui.add(egui::ProgressBar::new(processed as f32/self.monitor.total as f32).text(format!("{processed} / {}",self.monitor.total)).desired_width(154.));
+                    } else {ui.label(format!("Processed {processed}"));}
                     if ui.button("Stop").clicked() {
                         self.worker.progress.cancel()
                     }
@@ -517,7 +548,7 @@ impl Session {
                 }
             }
             if !self.diagnostics.is_empty() {
-                ui.colored_label(Color32::GOLD, "Details")
+                ui.colored_label(look::gold(), "Details")
                     .on_hover_text(&self.diagnostics);
             }
             ui.add(egui::Label::new(&self.status).truncate())
@@ -625,7 +656,7 @@ impl Session {
                     let text = if self.changed.contains(&q.format)
                         && self.last_refresh.elapsed().as_secs() < 2
                     {
-                        text.color(GREEN)
+                        text.color(look::green())
                     } else {
                         text
                     };

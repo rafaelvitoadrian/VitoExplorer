@@ -1,25 +1,79 @@
 use super::*;
 use egui::{Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
-pub const BASE: Color32 = Color32::from_rgb(37, 37, 40);
-pub const BAR: Color32 = Color32::from_rgb(47, 47, 51);
-pub const EDGE: Color32 = Color32::from_rgb(65, 65, 70);
-pub const INK: Color32 = Color32::from_rgb(244, 244, 246);
-pub const BLUE: Color32 = Color32::from_rgb(0, 119, 196);
-pub const GREEN: Color32 = Color32::from_rgb(132, 214, 140);
-const GOLD: Color32 = Color32::from_rgb(220, 175, 97);
+thread_local! {static LIGHT:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+pub fn light() -> bool {
+    LIGHT.get()
+}
+pub fn apply_theme(ctx: &egui::Context, value: bool) {
+    LIGHT.set(value);
+    theme(ctx);
+}
+pub fn base() -> Color32 {
+    if light() {
+        Color32::from_rgb(246, 248, 251)
+    } else {
+        Color32::from_rgb(37, 37, 40)
+    }
+}
+pub fn bar() -> Color32 {
+    if light() {
+        Color32::from_rgb(229, 235, 243)
+    } else {
+        Color32::from_rgb(47, 47, 51)
+    }
+}
+pub fn edge() -> Color32 {
+    if light() {
+        Color32::from_rgb(167, 181, 196)
+    } else {
+        Color32::from_rgb(65, 65, 70)
+    }
+}
+pub fn ink() -> Color32 {
+    if light() {
+        Color32::from_rgb(24, 39, 57)
+    } else {
+        Color32::from_rgb(244, 244, 246)
+    }
+}
+pub fn green() -> Color32 {
+    if light() {
+        Color32::from_rgb(15, 117, 84)
+    } else {
+        Color32::from_rgb(132, 214, 140)
+    }
+}
+pub fn gold() -> Color32 {
+    if light() {
+        Color32::from_rgb(146, 89, 4)
+    } else {
+        Color32::from_rgb(220, 175, 97)
+    }
+}
+pub fn blue() -> Color32 {
+    if light() {
+        Color32::from_rgb(163, 207, 248)
+    } else {
+        Color32::from_rgb(0, 119, 196)
+    }
+}
 pub fn theme(ctx: &egui::Context) {
     let mut s = (*ctx.style()).clone();
-    s.visuals = egui::Visuals::dark();
-    s.visuals.window_fill = BAR;
-    s.visuals.panel_fill = BASE;
-    s.visuals.extreme_bg_color = BASE;
-    s.visuals.faint_bg_color = BAR;
-    s.visuals.override_text_color = Some(INK);
-    s.visuals.selection.bg_fill = BLUE;
-    s.visuals.selection.stroke = Stroke::new(1_f32, INK);
+    s.visuals = if light() {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    s.visuals.window_fill = bar();
+    s.visuals.panel_fill = base();
+    s.visuals.extreme_bg_color = base();
+    s.visuals.faint_bg_color = bar();
+    s.visuals.override_text_color = Some(ink());
+    s.visuals.selection.bg_fill = blue();
+    s.visuals.selection.stroke = Stroke::new(1_f32, ink());
     s.visuals.window_corner_radius = 2.into();
     s.visuals.menu_corner_radius = 1.into();
-    s.visuals.window_stroke = Stroke::new(1_f32, EDGE);
+    s.visuals.window_stroke = Stroke::new(1_f32, edge());
     let w = &mut s.visuals.widgets;
     for item in [
         &mut w.noninteractive,
@@ -30,14 +84,18 @@ pub fn theme(ctx: &egui::Context) {
     ] {
         item.corner_radius = 0.into();
         item.expansion = 0.;
-        item.bg_stroke = Stroke::new(1_f32, EDGE);
-        item.fg_stroke = Stroke::new(1_f32, INK);
+        item.bg_stroke = Stroke::new(1_f32, edge());
+        item.fg_stroke = Stroke::new(1_f32, ink());
     }
-    w.inactive.weak_bg_fill = BAR;
-    w.inactive.bg_fill = BAR;
-    w.hovered.weak_bg_fill = Color32::from_rgb(65, 71, 80);
-    w.active.weak_bg_fill = BLUE;
-    w.open.weak_bg_fill = EDGE;
+    w.inactive.weak_bg_fill = bar();
+    w.inactive.bg_fill = bar();
+    w.hovered.weak_bg_fill = if light() {
+        Color32::from_rgb(200, 219, 235)
+    } else {
+        Color32::from_rgb(65, 71, 80)
+    };
+    w.active.weak_bg_fill = blue();
+    w.open.weak_bg_fill = edge();
     s.spacing.item_spacing = vec2(4., 2.);
     s.spacing.interact_size = vec2(18., 20.);
     s.spacing.button_padding = vec2(6., 2.);
@@ -58,13 +116,13 @@ pub fn theme(ctx: &egui::Context) {
 pub fn dock_style(ui: &Ui) -> egui_dock::Style {
     let mut s = egui_dock::Style::from_egui(ui.style());
     s.tab_bar.height = 28.;
-    s.tab_bar.bg_fill = BAR;
-    s.tab_bar.hline_color = EDGE;
-    s.tab.tab_body.bg_fill = BASE;
+    s.tab_bar.bg_fill = bar();
+    s.tab_bar.hline_color = edge();
+    s.tab.tab_body.bg_fill = base();
     s.tab.tab_body.inner_margin = 0.into();
-    s.tab.tab_body.stroke = Stroke::new(1_f32, EDGE);
+    s.tab.tab_body.stroke = Stroke::new(1_f32, edge());
     s.separator.width = 4.;
-    s.separator.color_idle = EDGE;
+    s.separator.color_idle = edge();
     for tab in [
         &mut s.tab.focused,
         &mut s.tab.active,
@@ -72,17 +130,17 @@ pub fn dock_style(ui: &Ui) -> egui_dock::Style {
         &mut s.tab.hovered,
     ] {
         tab.corner_radius = 0.into();
-        tab.text_color = INK;
-        tab.outline_color = EDGE;
-        tab.bg_fill = BAR;
+        tab.text_color = ink();
+        tab.outline_color = edge();
+        tab.bg_fill = bar();
     }
-    s.tab.focused.bg_fill = BASE;
-    s.tab.active.bg_fill = BASE;
+    s.tab.focused.bg_fill = base();
+    s.tab.active.bg_fill = base();
     s
 }
 pub fn band() -> egui::Frame {
     egui::Frame::NONE
-        .fill(BAR)
+        .fill(bar())
         .inner_margin(egui::Margin::symmetric(5, 3))
 }
 pub fn short(q: &Queue) -> &str {
@@ -145,40 +203,40 @@ pub fn paint(ui: &Ui, pos: Pos2, i: Icon) {
         p.rect(
             Rect::from_min_size(a(x, y), vec2(w, h)),
             0,
-            BASE,
+            base(),
             Stroke::new(1_f32, c),
             StrokeKind::Inside,
         );
     };
     let plus = || {
-        p.circle_filled(a(12., 12.), 4., GREEN);
-        line(10., 12., 14., 12., BASE);
-        line(12., 10., 12., 14., BASE);
+        p.circle_filled(a(12., 12.), 4., green());
+        line(10., 12., 14., 12., base());
+        line(12., 10., 12., 14., base());
     };
     let sky = Color32::from_rgb(98, 183, 238);
     match i {
         Icon::Server => {
             for y in [2., 7., 12.] {
-                rect(2., y, 12., 3., GOLD);
-                line(10., y + 1., 12., y + 1., GOLD);
+                rect(2., y, 12., 3., gold());
+                line(10., y + 1., 12., y + 1., gold());
             }
         }
         Icon::Folder | Icon::Open => {
-            rect(1., 3., 6., 4., GOLD);
-            rect(1., 5., 14., 9., GOLD);
+            rect(1., 3., 6., 4., gold());
+            rect(1., 5., 14., 9., gold());
             if matches!(i, Icon::Open) {
-                line(2., 12., 6., 8., GOLD);
-                line(6., 8., 15., 8., GOLD);
+                line(2., 12., 6., 8., gold());
+                line(6., 8., 15., 8., gold());
             }
         }
         Icon::Queue | Icon::Mail | Icon::New | Icon::Edit => {
             if matches!(i, Icon::Queue) {
-                rect(4., 1., 11., 9., INK);
-                rect(2., 3., 12., 9., INK)
+                rect(4., 1., 11., 9., ink());
+                rect(2., 3., 12., 9., ink())
             }
-            rect(1., 5., 13., 9., INK);
-            line(1., 5., 7., 9., INK);
-            line(7., 9., 14., 5., INK);
+            rect(1., 5., 13., 9., ink());
+            line(1., 5., 7., 9., ink());
+            line(7., 9., 14., 5., ink());
             if matches!(i, Icon::New) {
                 plus()
             }
@@ -189,11 +247,11 @@ pub fn paint(ui: &Ui, pos: Pos2, i: Icon) {
         }
         Icon::Delete => {
             p.circle_filled(a(8., 8.), 6., Color32::from_rgb(233, 94, 87));
-            line(5., 5., 11., 11., BASE);
-            line(5., 11., 11., 5., BASE);
+            line(5., 5., 11., 11., base());
+            line(5., 11., 11., 5., base());
         }
         Icon::Add | Icon::Tab => {
-            rect(1., 2., 13., 11., INK);
+            rect(1., 2., 13., 11., ink());
             line(2., 5., 13., 5., sky);
             plus()
         }
@@ -205,39 +263,39 @@ pub fn paint(ui: &Ui, pos: Pos2, i: Icon) {
                         a(8. + sign * 5.8 * t.cos(), 8. + sign * 5.8 * t.sin())
                     })
                     .collect();
-                p.add(Shape::line(points, Stroke::new(1.7_f32, GREEN)));
+                p.add(Shape::line(points, Stroke::new(1.7_f32, green())));
                 line(
                     8. - sign * 4.,
                     8. + sign * 4.,
                     8. - sign * 4.,
                     8. + sign * 0.3,
-                    GREEN,
+                    green(),
                 );
             }
         }
         Icon::Save => {
-            rect(2., 1., 12., 14., INK);
-            rect(4., 2., 7., 4., INK);
+            rect(2., 1., 12., 14., ink());
+            rect(4., 2., 7., 4., ink());
             rect(5., 9., 6., 5., sky);
         }
         Icon::Copy => {
-            rect(2., 1., 9., 11., INK);
-            rect(5., 4., 9., 11., INK);
+            rect(2., 1., 9., 11., ink());
+            rect(5., 4., 9., 11., ink());
         }
         Icon::Paste => {
-            rect(2., 3., 11., 12., GOLD);
-            rect(5., 1., 5., 4., INK);
-            line(5., 8., 10., 8., INK);
-            line(5., 11., 10., 11., INK);
+            rect(2., 3., 11., 12., gold());
+            rect(5., 1., 5., 4., ink());
+            line(5., 8., 10., 8., ink());
+            line(5., 11., 10., 11., ink());
         }
         Icon::Cut => {
             for x in [4., 12.] {
-                p.circle_stroke(a(x, 12.), 2.3, Stroke::new(1_f32, INK));
-                line(x, 10., 16. - x, 1., INK);
+                p.circle_stroke(a(x, 12.), 2.3, Stroke::new(1_f32, ink()));
+                line(x, 10., 16. - x, 1., ink());
             }
         }
         Icon::Columns => {
-            rect(1., 1., 14., 14., INK);
+            rect(1., 1., 14., 14., ink());
             for x in [5., 10.] {
                 line(x, 2., x, 14., sky);
             }
@@ -245,14 +303,14 @@ pub fn paint(ui: &Ui, pos: Pos2, i: Icon) {
         Icon::Filter => {
             p.add(Shape::convex_polygon(
                 vec![a(1., 2.), a(15., 2.), a(8., 10.)],
-                GOLD,
+                gold(),
                 Stroke::NONE,
             ));
             line(8., 8., 8., 14., sky);
         }
         Icon::Bulk => {
             for y in [2., 6., 10.] {
-                rect(1., y, 10., 4., GOLD)
+                rect(1., y, 10., 4., gold())
             }
             plus()
         }

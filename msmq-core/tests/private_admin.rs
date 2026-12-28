@@ -133,3 +133,15 @@ fn private_protocol_limits_paths_and_never_accepts_a_changed_transaction_type() 
     assert!(handle(&lab, &wrong, false).is_err());
     assert_eq!(inspect(&lab), old);
 }
+
+#[test]
+fn mixed_owner_versions_cannot_apply_a_change() {
+    let mut frame = msmq_core::admin::Envelope::new(request(Operation::Create {
+        transactional: false,
+    }));
+    let raw = serde_json::to_vec(&frame).unwrap();
+    assert!(serde_json::from_slice::<Request>(&raw).is_err());
+    assert!(frame.clone().checked().is_ok());
+    frame.version = "0.9.0".into();
+    assert!(frame.checked().is_err());
+}

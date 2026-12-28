@@ -98,7 +98,7 @@ impl Editor {
                 )
                 .clicked();
             if !self.error.is_empty() {
-                ui.colored_label(Color32::GOLD, &self.error);
+                ui.colored_label(look::gold(), &self.error);
             }
             for (name, sid) in &self.resolved {
                 ui.label(format!("{name} · {sid}"));

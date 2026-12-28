@@ -49,6 +49,10 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path 'dist\VitoExplorer.exe').Path
+          $check = Start-Process $exe -ArgumentList '--lab-check' -RedirectStandardOutput 'lab-check.txt' -Wait -PassThru
+          $results = Get-Content 'lab-check.txt'
+          $results | Write-Host
+          if ($check.ExitCode -ne 0 -or @($results | Where-Object { $_ -like 'PASS*' }).Count -ne 14) { throw "Incomplete lab scenarios" }
           $app = Start-Process $exe -ArgumentList '--remote-lab','--smoke-test' -WorkingDirectory (Split-Path $exe) -PassThru
           if (!$app.WaitForExit(60000) -or $app.ExitCode -ne 0) { throw "Remote lab smoke test failed" }
       - name: Enable MSMQ on the disposable runner

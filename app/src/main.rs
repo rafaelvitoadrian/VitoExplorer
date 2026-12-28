@@ -18,6 +18,12 @@ fn main() -> eframe::Result<()> {
         core::w,
     };
 
+    if std::env::args_os().any(|a| a == "--lab-check") {
+        let results = msmq_core::scenarios::run_all();
+        let ok = !results.is_empty() && results.iter().all(|line| line.starts_with("PASS"));
+        println!("{}", results.join("\n"));
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     if std::env::args_os().any(|arg| arg == "--remote-lab") {
         desktop::enable_lab();
         return desktop::run();

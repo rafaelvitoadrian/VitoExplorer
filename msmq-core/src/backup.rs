@@ -123,6 +123,34 @@ pub fn save_queue(path: &Path, queue: &crate::Queue, progress: &Progress) -> Res
     })
 }
 
+/// Back up and verify the exact reviewed selection, then run the normal
+/// state revalidation again before opening any destructive handles.
+#[cfg(windows)]
+pub fn execute_protected(
+    path: &Path,
+    plan: crate::Plan,
+    read_only: bool,
+    progress: &Progress,
+) -> Result<()> {
+    if read_only || !plan.backup_eligible() {
+        return Err(Error::Refused("Protected operation refused"));
+    }
+    save_queue(path, plan.queue(), progress)?;
+    let backup = Backup::inspect_with_progress(path, progress)?;
+    let mut keys = Vec::new();
+    backup.restore_with_progress(progress, |msg| {
+        keys.push(msg.header.key);
+        Ok(())
+    })?;
+    if !plan.matches_backup(&keys) {
+        return Err(Error::Refused(
+            "Backup differs from reviewed messages. No deletion.",
+        ));
+    }
+    progress.check()?;
+    crate::execute_with_progress(&crate::Windows, plan, read_only, progress)
+}
+
 #[derive(Clone, Debug)]
 pub struct Backup {
     path: PathBuf,

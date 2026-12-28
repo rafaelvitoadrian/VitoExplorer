@@ -223,6 +223,11 @@ fn dialog_gallery_renders_and_escape_cancels() {
     let mut s = session(&ctx);
     for dlg in [
         Dialog::About,
+        Dialog::Report("PASS".into()),
+        Dialog::Monitor,
+        Dialog::Profile("Development".into(), true, 10),
+        Dialog::Private(Box::new(private::Panel::open(None))),
+        Dialog::Unlock(String::new()),
         Dialog::Acl(Box::new(acl::Editor::new("D:(A;;0x2;;;WD)".into()))),
         Dialog::Columns(View::default()),
         Dialog::Filters(View::default(), String::new()),
@@ -259,4 +264,29 @@ fn dialog_gallery_renders_and_escape_cancels() {
 fn editing_chunks_preserves_unicode_at_page_boundaries() {
     let input = "🦀a日\r\n".repeat(100_000);
     assert_eq!(dialogs::EditBody::new(&input).join(), input);
+}
+
+#[test]
+fn production_unlock_and_appearance_are_saved_without_write_permissions() {
+    let ctx = Context::default();
+    let mut s = session(&ctx);
+    s.db.production = true;
+    s.db.appearance = Some((true, false, true));
+    s.db.favorites.insert("PRIVATE=ui-only".into());
+    let db: Library = serde_json::from_slice(&serde_json::to_vec(&s.db).unwrap()).unwrap();
+    assert!(db.production && db.favorites.contains("PRIVATE=ui-only"));
+    assert_eq!(db.appearance, Some((true, false, true)));
+    for daylight in [true, false] {
+        apply_theme(&ctx, daylight);
+        assert_ne!(look::ink(), look::base());
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut wrong = Dialog::Unlock("other".into());
+                let mut correct = Dialog::Unlock(computer(&s.host));
+                assert!(!s.fields(ui, &mut wrong).1);
+                assert!(s.fields(ui, &mut correct).1);
+            });
+        });
+        assert!(s.read_only);
+    }
 }

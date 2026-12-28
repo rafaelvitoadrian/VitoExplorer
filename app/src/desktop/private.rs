@@ -175,7 +175,7 @@ impl Panel {
                         }
                         Change::Delete => {
                             ui.colored_label(
-                                Color32::GOLD,
+                                look::gold(),
                                 "Deletes this queue and its messages permanently.",
                             );
                             true
@@ -199,7 +199,7 @@ impl Panel {
                         ));
                         match change {
                             Change::Delete => {
-                                ui.colored_label(Color32::GOLD,"Delete this queue permanently, including messages that arrive during deletion.");
+                                ui.colored_label(look::gold(),"Delete this queue permanently, including messages that arrive during deletion.");
                             }
                             Change::Configure(s) => {
                                 ui.label(format!(
@@ -221,7 +221,7 @@ impl Panel {
             }
         };
         if let Err(e) = self.request(host).validate(ro) {
-            ui.colored_label(Color32::GOLD, e.to_string());
+            ui.colored_label(look::gold(), e.to_string());
             return (false, caption);
         }
         (allowed, caption)

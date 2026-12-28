@@ -16,6 +16,13 @@ use std::collections::BTreeMap;
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Library {
     #[serde(default)]
+    profile: Option<(String, bool, u64)>,
+    #[serde(default)]
+    appearance: Option<(bool, bool, bool)>,
+    #[serde(default)]
+    production: bool,
+
+    #[serde(default)]
     favorites: BTreeSet<String>,
     named: BTreeMap<String, View>,
     chosen: BTreeMap<String, String>,
@@ -24,6 +31,12 @@ struct Library {
 }
 impl Library {
     fn validate(&self) -> msmq_core::Result<()> {
+        if self.profile.as_ref().is_some_and(|(name, _, seconds)| {
+            name.len() > 64 || name.chars().any(char::is_control) || !(1..=3600).contains(seconds)
+        }) || self.favorites.len() > 4096
+        {
+            return Err(msmq_core::Error::Refused("Invalid connection profile"));
+        }
         if self.named.len() > 128
             || self
                 .named
@@ -84,6 +97,28 @@ pub fn lab_mode() -> bool {
 
 pub fn run() -> eframe::Result<()> {
     tracing_subscriber::fmt().init();
+    if !lab_mode() {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+                let root = std::path::PathBuf::from(dir).join("VitoExplorer");
+                let _ = std::fs::create_dir_all(&root);
+                let at = info
+                    .location()
+                    .map(|l| format!("{}:{}", l.file(), l.line()))
+                    .unwrap_or_default();
+                let _ = std::fs::write(
+                    root.join("last-panic.txt"),
+                    format!(
+                        "VE {} UTC {} {at}",
+                        env!("CARGO_PKG_VERSION"),
+                        grid::clock()
+                    ),
+                );
+            }
+            previous(info);
+        }));
+    }
     let smoke = std::env::args_os().any(|a| a == "--smoke-test");
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -128,6 +163,8 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    Profile(String, bool, u64),
+    Unlock(String),
     Monitor,
     Report(String),
     OperationError(String),
@@ -329,8 +366,12 @@ impl Session {
             self.monitor.started = Some(Instant::now());
             self.monitor.can_detach = matches!(
                 job,
-                Job::Refresh(..) | Job::Inspect(_) | Job::Page(..) | Job::Diagnostics(_)
+                Job::Refresh(..) | Job::Inspect(_) | Job::Page(..) | Job::Diagnostics(..)
             );
+            self.monitor.total = match &job {
+                Job::Apply(plan) => plan.progress_total(),
+                _ => 0,
+            };
             self.monitor.operation = activity(&job).map(|(name, q)| format!("{name} · {q}"));
             self.bulk = matches!(
                 job,
@@ -439,6 +480,15 @@ impl Session {
                 }
                 Ok(Update::Notice(s)) => self.status = s,
                 Ok(Update::Views(db)) => {
+                    if self.initializing {
+                        self.monitor.appearance = db.appearance;
+                    }
+                    if (self.initializing || self.db.profile != db.profile)
+                        && let Some((_, auto, seconds)) = &db.profile
+                    {
+                        self.auto = *auto;
+                        self.seconds = *seconds;
+                    }
                     self.db = db;
                     if !self.initializing {
                         self.apply_saved();
@@ -497,6 +547,9 @@ impl Session {
                     self.last_refresh = Instant::now();
                 }
                 Ok(Update::Rows(rows, page, values, tx)) => {
+                    if let Some(q) = &self.queue {
+                        self.monitor.snapshot(q, page, &rows, self.grid.limit);
+                    }
                     let old: std::collections::HashSet<_> =
                         self.rows.iter().map(|h| h.key).collect();
                     let selected: std::collections::HashSet<_> =

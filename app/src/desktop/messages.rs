@@ -228,7 +228,7 @@ impl Session {
                                 );
                                 row.col(|ui| {
                                     let text = if mark {
-                                        RichText::new(&value).color(GREEN)
+                                        RichText::new(&value).color(look::green())
                                     } else {
                                         RichText::new(&value)
                                     };
@@ -362,16 +362,16 @@ impl Session {
             ui.label(format!("Body compression   {:?}", self.grid.compression));
         }
         if let Some(w) = &p.warning {
-            ui.colored_label(Color32::GOLD, w);
+            ui.colored_label(look::gold(), w);
         }
         if p.binary {
             ui.colored_label(
-                Color32::GOLD,
+                look::gold(),
                 "Possible .NET BinaryFormatter / NRBF · read-only · no deserialization",
             );
         }
         if p.msg.extension.len() > 16384 {
-            ui.colored_label(Color32::GOLD, "Extension preview limited to 16 KiB.");
+            ui.colored_label(look::gold(), "Extension preview limited to 16 KiB.");
         }
         let index = if matches!(*current, 4 | 5) && !self.grid.pretty {
             8
@@ -407,9 +407,17 @@ impl Session {
 }
 fn highlight(s: &str, xml: bool) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    let blue = Color32::from_rgb(98, 180, 235);
-    let orange = Color32::from_rgb(228, 160, 104);
-    let mut color = INK;
+    let blue = if light() {
+        Color32::from_rgb(0, 85, 156)
+    } else {
+        Color32::from_rgb(98, 180, 235)
+    };
+    let orange = if light() {
+        Color32::from_rgb(143, 62, 17)
+    } else {
+        Color32::from_rgb(228, 160, 104)
+    };
+    let mut color = look::ink();
     let mut start = 0;
     let mut quoted = false;
     let mut escape = false;
@@ -437,9 +445,9 @@ fn highlight(s: &str, xml: bool) -> egui::text::LayoutJob {
         } else if tag {
             blue
         } else if !xml && (c.is_ascii_digit() || c == '-') {
-            GREEN
+            look::green()
         } else {
-            INK
+            look::ink()
         };
         if color != next {
             part(&s[start..i], color);

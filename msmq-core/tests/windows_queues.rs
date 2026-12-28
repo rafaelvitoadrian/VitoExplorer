@@ -527,7 +527,12 @@ fn private_owner_stdio_roundtrip_on_disposable_queue() {
             .spawn()
             .unwrap();
         let mut input = child.stdin.take().unwrap();
-        writeln!(input, "{}", serde_json::to_string(&r).unwrap()).unwrap();
+        writeln!(
+            input,
+            "{}",
+            serde_json::to_string(&msmq_core::admin::Envelope::new(r)).unwrap()
+        )
+        .unwrap();
         drop(input);
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
@@ -621,4 +626,58 @@ fn live_bulk_100k() {
     );
     assert_eq!(Windows.count(&fixture.0).unwrap(), 100_001);
     println!("100000 bulk sends in {:?}", start.elapsed());
+}
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn verified_backup_blocks_replacement_then_recovers_purged_message() {
+    use msmq_core::{
+        backup::{Backup, execute_protected},
+        bulk::Progress,
+    };
+    let _com = mq::Apartment::enter().unwrap();
+    let fixture = Fixture::new(true);
+    let path = std::env::temp_dir().join(format!(
+        "test_ve_{}_{}.vebackup",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let plan = || {
+        prepare(
+            &Windows,
+            Request {
+                queue: fixture.0.clone(),
+                action: Action::Purge,
+                selection: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let msg = Message {
+        body: b"verified backup".to_vec(),
+        ..Default::default()
+    };
+    fixture.run(vec![], Action::Send(msg.clone()));
+    let stale = plan();
+    fixture.run(fixture.rows(), Action::Delete);
+    fixture.run(vec![], Action::Send(msg.clone()));
+    assert!(execute_protected(&path, stale, false, &Progress::default()).is_err());
+    assert_eq!(fixture.rows().len(), 1);
+    assert!(execute_protected(&path, plan(), false, &Progress::default()).is_err());
+    assert_eq!(fixture.rows().len(), 1);
+    std::fs::remove_file(&path).unwrap();
+    execute_protected(&path, plan(), false, &Progress::default()).unwrap();
+    assert!(fixture.rows().is_empty());
+    fixture.run(
+        vec![],
+        Action::RestoreBackup(Backup::inspect(&path).unwrap()),
+    );
+    assert_eq!(
+        Windows.read(&fixture.0, &fixture.rows()[0]).unwrap().body,
+        msg.body
+    );
+    std::fs::remove_file(path).unwrap();
 }

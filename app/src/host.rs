@@ -26,8 +26,9 @@ pub fn serve() -> i32 {
         if bytes.len() as u64 > LIMIT {
             return Err("Oversized request".into());
         }
-        let request: Request =
+        let envelope: admin::Envelope =
             serde_json::from_slice(&bytes).map_err(|_| "Invalid private queue request")?;
+        let request = envelope.checked().map_err(|e| e.to_string())?;
         let _com = mq::Apartment::enter().map_err(|e| e.to_string())?;
         admin::handle(&Windows, &request, false).map_err(|e| e.to_string())
     })();
@@ -51,7 +52,8 @@ pub fn ssh_available() -> bool {
 }
 pub fn call(r: &Request, read_only: bool) -> Response {
     r.validate(read_only).map_err(|e| e.to_string())?;
-    let mut json = serde_json::to_vec(r).map_err(|e| e.to_string())?;
+    let mut json =
+        serde_json::to_vec(&admin::Envelope::new(r.clone())).map_err(|e| e.to_string())?;
     json.push(b'\n');
     if json.len() as u64 > LIMIT {
         return Err("Request exceeds 1 MiB".into());

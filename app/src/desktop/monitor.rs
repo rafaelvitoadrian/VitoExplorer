@@ -2,6 +2,10 @@ use super::*;
 use std::collections::VecDeque;
 #[derive(Default)]
 pub(super) struct Monitor {
+    pub total: usize,
+    snapshot: Option<(String, Instant, std::collections::HashSet<mq::Key>)>,
+    traffic: Option<(String, String)>,
+    pub appearance: Option<(bool, bool, bool)>,
     samples: VecDeque<(Instant, u64, u64)>,
     details: String,
     pub started: Option<Instant>,
@@ -15,6 +19,34 @@ pub(super) struct Monitor {
     pub detached: bool,
 }
 impl Monitor {
+    pub fn snapshot(&mut self, q: &Queue, page: usize, rows: &[Header], limit: usize) {
+        self.traffic = None;
+        if page != 0 || rows.len() >= limit {
+            self.snapshot = None;
+            return;
+        }
+        let now = Instant::now();
+        let keys = rows
+            .iter()
+            .map(|h| h.key)
+            .collect::<std::collections::HashSet<_>>();
+        if let Some((format, at, old)) = &self.snapshot
+            && format == &q.format
+        {
+            let seconds = now.duration_since(*at).as_secs_f64();
+            if seconds > 0.0 {
+                let incoming = keys.difference(old).count() as f64 / seconds;
+                let outgoing = old.difference(&keys).count() as f64 / seconds;
+                self.traffic = Some((
+                    format.clone(),
+                    format!(
+                        "Observed new IDs {incoming:.2}/s · removed IDs {outgoing:.2}/s over {seconds:.1}s"
+                    ),
+                ));
+            }
+        }
+        self.snapshot = Some((q.format.clone(), now, keys));
+    }
     pub fn observe(&mut self, entries: &[Entry]) {
         let mut messages = 0u64;
         let mut bytes = 0u64;
@@ -87,7 +119,7 @@ impl Monitor {
                     egui::pos2(x + dx * 0.95, rect.bottom()),
                 ),
                 0.,
-                if bytes { GREEN } else { BLUE },
+                if bytes { look::green() } else { look::blue() },
             );
         }
     }
@@ -108,6 +140,12 @@ impl Session {
                 q.name,
                 self.rows.len()
             ));
+            if let Some((format, rates)) = &self.monitor.traffic
+                && format == &q.format
+            {
+                text.push('\n');
+                text.push_str(rates);
+            }
             if let Some(ts) = self
                 .rows
                 .iter()
@@ -140,6 +178,15 @@ impl Session {
         ui.label(self.report());
     }
     pub(super) fn tools_menu(&mut self, ui: &mut Ui) {
+        if item(ui, "Connection Profile…", "", true) {
+            let alias = self
+                .db
+                .profile
+                .as_ref()
+                .map(|p| p.0.clone())
+                .unwrap_or_default();
+            self.dialog = Some(Dialog::Profile(alias, self.auto, self.seconds));
+        }
         if item(ui, "Connection Monitor…", "", true) {
             self.dialog = Some(Dialog::Monitor);
         }
@@ -148,7 +195,13 @@ impl Session {
         }
         if let Some(q) = self.queue.clone() {
             if item(ui, "Queue Diagnostics…", "", true) {
-                self.dispatch(Job::Diagnostics(q.clone()));
+                let size = self
+                    .entries
+                    .iter()
+                    .find(|e| e.queue.format == q.format)
+                    .and_then(|e| e.stats)
+                    .map(|(_, bytes)| bytes);
+                self.dispatch(Job::Diagnostics(q.clone(), size));
             }
             if item(ui, "Compare Two Messages…", "", self.selected.len() == 2)
                 && let Ok(headers) = self.selection().try_into()
@@ -172,6 +225,19 @@ impl Session {
                 } else {
                     db.favorites.insert(q.format.clone());
                 }
+                self.dispatch(Job::WriteViews(self.host.clone(), db));
+            }
+        }
+        let mut production = self.db.production;
+        if ui
+            .checkbox(&mut production, "Production · require host name to unlock")
+            .changed()
+        {
+            if self.db.production && self.read_only {
+                self.status = "Unlock this production profile first".into();
+            } else {
+                let mut db = self.db.clone();
+                db.production = production;
                 self.dispatch(Job::WriteViews(self.host.clone(), db));
             }
         }
