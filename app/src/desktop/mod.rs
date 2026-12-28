@@ -489,8 +489,12 @@ impl Session {
                         self.auto = *auto;
                         self.seconds = *seconds;
                     }
+                    let lock = db.production && !self.db.production && !self.read_only;
                     self.db = db;
-                    if !self.initializing {
+                    if lock {
+                        self.read_only = true;
+                        self.protect();
+                    } else if !self.initializing {
                         self.apply_saved();
                         self.load(0);
                     }

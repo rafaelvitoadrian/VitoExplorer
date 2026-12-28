@@ -208,11 +208,63 @@ pub fn run_all() -> Vec<String> {
         }
         require(lab.count(&q)? == 0)
     });
+    check("AD replication lag and convergence", &|| {
+        let lab = Lab::default();
+        let host = HOSTS[0];
+        lab.set_fault(host, Fault::DirectoryLag)?;
+        let created = lab.create(host, "test_replica", false, false)?;
+        let (direct, _, _) = lab.open_named(host, "test_replica", false)?;
+        require(!direct.directory_queue() && lab.list(host, false)?.len() == 2)?;
+        run(&lab, &direct, Action::Send(Message::default()))?;
+        lab.set_fault(host, Fault::Healthy)?;
+        require(lab.list(host, false)?.len() == 3 && lab.count(&created)? == 1)
+    });
+    check("Owner version mismatch blocks writes", &|| {
+        let lab = Lab::default();
+        let host = HOSTS[1];
+        lab.set_fault(host, Fault::OwnerMismatch)?;
+        let r = admin::Request {
+            host: host.into(),
+            leaf: "test_wrong".into(),
+            operation: Operation::Create {
+                transactional: true,
+            },
+        };
+        require(lab.owner(&r, false).is_err() && lab.list(host, true)?.len() == 2)
+    });
+    check("Private owner reply lost · verify before retry", &|| {
+        let lab = Lab::default();
+        let host = HOSTS[0];
+        lab.set_fault(host, Fault::OwnerTimeout)?;
+        let r = admin::Request {
+            host: host.into(),
+            leaf: "test_reply".into(),
+            operation: Operation::Create {
+                transactional: true,
+            },
+        };
+        require(matches!(lab.owner(&r, false), Err(mq::Error::Uncertain(_))))?;
+        let read = admin::Request {
+            operation: Operation::Inspect { acl: false },
+            ..r
+        };
+        require(
+            matches!(lab.owner(&read,true)?,admin::Reply::State(s) if s.settings.transactional && s.count==0),
+        )
+    });
+    check("Slow inventory and recovery", &|| {
+        let lab = Lab::default();
+        lab.set_fault(HOSTS[0], Fault::Slow)?;
+        let started = Instant::now();
+        let list = lab.list(HOSTS[0], true)?;
+        lab.set_fault(HOSTS[0], Fault::Healthy)?;
+        require(started.elapsed().as_millis() >= 340 && list == lab.list(HOSTS[0], true)?)
+    });
     report
 }
 #[test]
 fn all_isolated_scenarios_pass() {
     let lines = run_all();
-    assert_eq!(lines.len(), 14);
+    assert_eq!(lines.len(), 18);
     assert!(lines.iter().all(|s| s.starts_with("PASS")), "{lines:?}");
 }

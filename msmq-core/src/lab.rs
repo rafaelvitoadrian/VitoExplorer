@@ -22,9 +22,13 @@ pub enum Fault {
     DtcDown,
     Uncertain,
     Slow,
+    DirectoryLag,
+    OwnerMismatch,
+    OwnerTimeout,
 }
 
 struct Store {
+    pending_directory: bool,
     instance: u64,
     queue: Queue,
     properties: Settings,
@@ -84,11 +88,40 @@ impl Lab {
             .map(|i| &self.faults[i])
             .ok_or(Error::Invalid("Choose VE-EAST or VE-WEST"))
     }
+    /// Simulate the private owner protocol without invoking SSH or a real queue.
+    pub fn owner(&self, r: &crate::admin::Request, read_only: bool) -> Result<crate::admin::Reply> {
+        use crate::admin::{self, Envelope};
+        let fault = self.current_fault(&r.host)?;
+        let mut envelope = Envelope::new(r.clone());
+        if fault == Fault::OwnerMismatch {
+            envelope.version = "incompatible".into();
+        }
+        let bytes = serde_json::to_vec(&envelope).map_err(|_| Error::Invalid("Invalid request"))?;
+        let parsed: Envelope =
+            serde_json::from_slice(&bytes).map_err(|_| Error::Invalid("Invalid request"))?;
+        let response = admin::handle(self, &parsed.checked()?, read_only)?;
+        if fault == Fault::OwnerTimeout && r.writes() {
+            return Err(Error::Uncertain(
+                "Lab owner reply lost. Read current state before retrying.".into(),
+            ));
+        }
+        Ok(response)
+    }
     pub fn current_fault(&self, host: &str) -> Result<Fault> {
         Ok(self.fault(host)?.get())
     }
     pub fn set_fault(&self, host: &str, fault: Fault) -> Result<()> {
         self.fault(host)?.set(fault);
+        if fault != Fault::DirectoryLag {
+            for store in self
+                .stores
+                .borrow_mut()
+                .values_mut()
+                .filter(|s| s.queue.host.eq_ignore_ascii_case(host))
+            {
+                store.pending_directory = false;
+            }
+        }
         Ok(())
     }
     fn can_write(&self, host: &str) -> Result<()> {
@@ -144,6 +177,7 @@ impl Lab {
             queue.format.clone(),
             Store {
                 instance: id,
+                pending_directory: !private && self.current_fault(host)? == Fault::DirectoryLag,
                 queue: queue.clone(),
                 properties: Settings {
                     transactional,
@@ -168,7 +202,9 @@ impl Lab {
             .borrow()
             .values()
             .filter(|s| {
-                s.queue.host.eq_ignore_ascii_case(host) && s.queue.directory_queue() != private
+                !s.pending_directory
+                    && s.queue.host.eq_ignore_ascii_case(host)
+                    && s.queue.directory_queue() != private
             })
             .map(|s| (s.queue.clone(), s.messages.len() as u32, s.bytes as u32))
             .collect())
@@ -184,7 +220,8 @@ impl Lab {
             .find(|s| s.queue.name.eq_ignore_ascii_case(&name))
             .ok_or(Error::Invalid("Unknown lab queue"))?;
         let mut q = store.queue.clone();
-        if !private && self.fault(host)?.get() == Fault::DirectoryDown {
+        if !private && (store.pending_directory || self.fault(host)?.get() == Fault::DirectoryDown)
+        {
             q.format = format!("DIRECT=OS:{}", q.name);
         }
         Ok((q, store.messages.len() as u32, store.bytes as u32))

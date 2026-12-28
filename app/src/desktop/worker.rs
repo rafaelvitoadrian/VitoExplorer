@@ -1161,7 +1161,7 @@ fn simulate(
 ) -> msmq_core::Result<Update> {
     use msmq_core::Error;
     Ok(match job {
-        Job::Private(r) => private_update(&r, msmq_core::admin::handle(lab, &r, read_only)?),
+        Job::Private(r) => private_update(&r, lab.owner(&r, read_only)?),
         Job::Fault(host, fault) => {
             lab.set_fault(&host, fault)?;
             Update::Changed(format!("Simulation · {host} · {fault:?}"))

@@ -445,19 +445,35 @@ impl Session {
                     self.dispatch(Job::Scenarios);
                 }
                 let before = self.fault;
-                for (fault, title) in [
+                let conditions = [
                     (Fault::Healthy, "Online"),
                     (Fault::Reader, "Reader"),
                     (Fault::DtcDown, "DTC down"),
                     (Fault::Uncertain, "Lost commit reply"),
                     (Fault::Slow, "Slow"),
+                    (Fault::OwnerMismatch, "Owner version mismatch"),
+                    (Fault::OwnerTimeout, "Owner reply lost"),
+                    (Fault::DirectoryLag, "AD replication lag"),
                     (Fault::Offline, "Offline"),
                     (Fault::Denied, "Access denied"),
                     (Fault::DirectoryDown, "AD offline"),
                     (Fault::LostReceipt, "Lose move receipt"),
                     (Fault::AbortCommit, "Abort TX commit"),
-                ] {
-                    ui.selectable_value(&mut self.fault, fault, title);
+                ];
+                let current = conditions
+                    .iter()
+                    .find(|(f, _)| *f == before)
+                    .map_or("Online", |x| x.1);
+                egui::ComboBox::from_id_salt("lab condition")
+                    .selected_text(current)
+                    .width(190.)
+                    .show_ui(ui, |ui| {
+                        for (fault, title) in conditions {
+                            ui.selectable_value(&mut self.fault, fault, title);
+                        }
+                    });
+                if before != Fault::Healthy && ui.button("Online").clicked() {
+                    self.fault = Fault::Healthy;
                 }
                 if before != self.fault {
                     self.dispatch(Job::Fault(self.host.clone(), self.fault));
@@ -469,6 +485,15 @@ impl Session {
                 "Try test_orders → test_inbox. Clear Read-only, then right-click each queue → Check Remote Queue → Enable writes."
             }
             Fault::Reader => "Peek allowed. Lab writes are denied.",
+            Fault::DirectoryLag => {
+                "Create a public queue. It stays hidden from discovery until Online. Open it by name for direct access."
+            }
+            Fault::OwnerMismatch => {
+                "The private owner rejects requests from an incompatible VE version."
+            }
+            Fault::OwnerTimeout => {
+                "The private owner applies a change but its reply is lost. Read the queue before retrying."
+            }
             Fault::Slow => "Simulated inventory delay of 350 ms per queue group.",
             Fault::DtcDown => "Distributed pulls refused. Select Online to restore DTC.",
             Fault::Uncertain => {

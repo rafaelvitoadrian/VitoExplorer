@@ -15,6 +15,12 @@ Aplikasi desktop Windows x64 untuk memeriksa dan mengelola Microsoft Message Que
 
 Jika ingin memeriksa unduhan, bandingkan hasil `Get-FileHash .\VitoExplorer.exe -Algorithm SHA256` dengan nilai di catatan rilis. Pengaturan yang disimpan memakai profil pengguna Windows melalui `%LOCALAPPDATA%\VitoExplorer`.
 
+## Peralatan versi 1.0.0
+
+Baca [catatan rilis dan batas dukungan](docs/RELEASE-1.0.md) sebelum membuka akses tulis. Di **Tools**, gunakan **Connection Profile…** untuk pengaturan host, **Queue Diagnostics…** untuk memeriksa queue, atau **Compare Two Messages…** setelah memilih dua pesan. Tema terang dan penyimpanan tampilan tersedia di **View**.
+
+Pilih **Tools → Run All Scenarios** untuk menjalankan 18 skenario terisolasi tanpa server tambahan. Dari PowerShell gunakan `.\VitoExplorer.exe --lab-check | Out-String`.
+
 ## Mencoba dua server tanpa Active Directory
 
 Pilih **File → Remote Queue Lab…**. Jika Windows tidak menemukan runtime MSMQ saat EXE dibuka, pilih **Yes** untuk masuk ke lab. Untuk selalu membuka simulasi, jalankan perintah berikut dari PowerShell di folder EXE.
@@ -40,7 +46,7 @@ Pastikan judul jendela bertanda **SIMULATION** dan ada panel **REMOTE QUEUE LAB*
 
 ### Skenario kegagalan yang dapat diulang
 
-Mulai setiap skenario dengan proses lab baru. Tombol gangguan hanya berlaku pada server yang dipilih. Pilih **Online** untuk memulihkan akses. Pesan yang sudah disalin tetap ada.
+Mulai setiap skenario dengan proses lab baru. Pilihan gangguan hanya berlaku pada server yang dipilih. Pilih **Online** untuk memulihkan akses. Pesan yang sudah disalin tetap ada.
 
 | Kondisi | Langkah dan hasil yang diharapkan |
 | --- | --- |
