@@ -503,14 +503,20 @@ VE menggunakan proses lokal pada host pemilik sesuai batas [MQGetQueueProperties
 
 [EXE portabel](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v0.9.0/VitoExplorer.exe) telah diunduh kembali. Satu aset GUI Windows x64 berukuran 13.744.128 byte dengan SHA-256 `1768580aaa4fbd21c031df0c91a81a61b2c53c6390488cb3c20c172d6166aa55` cocok dengan catatan rilis. Pemeriksaan impor menunjukkan xolehlp.dll dari Windows, mqrt.dll dimuat secara tertunda, dan tidak ada impor dinamis Visual C++ Redistributable.
 
-## v1.0.0 · Persiapan rilis
+## v1.0.0 · Rilis stabil
 - [x] Uji beban opsional satu juta pesan, Bulk Paste 100.000 dan body mendekati 4 MiB pada runner Windows. Fixture private test_ dibuat dan dibersihkan oleh tes.
-- [x] Suite 14 skenario terisolasi di msmq-core. Seluruh 56 tes lokal lulus. Simulasi 30 server memakai 15 pasang nama logis dan total 1.020 antrean di memori.
+- [x] Suite awal 14 skenario terisolasi di msmq-core. Seluruh 56 tes lokal lulus. Simulasi 30 server memakai 15 pasang nama logis dan total 1.020 antrean di memori.
 - [x] quick-xml diperbarui menjadi 0.41.0 untuk RUSTSEC-2026-0194 dan RUSTSEC-2026-0195. chrono diganti time. Audit RustSec mencatat dua dependensi transitif yang tidak dipelihara, paste dan ttf-parser.
-- [ ] Verifikasi Windows untuk monitor, dialog, sumber daya EXE dan alur pencadangan.
+- [x] Verifikasi otomatis Windows untuk monitor, dialog, sumber daya EXE dan alur pencadangan.
 
 [Run beban Windows](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52277762666) pada 33d701a membuat satu juta pesan uji kosong di MSMQ asli, memeriksa setiap ID unik melalui peek 500 per halaman dalam 5,839 detik dan memeriksa jumlah tetap satu juta. Total waktu tes termasuk pembuatan dan pembersihan 389,57 detik. [Run reguler](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52277762534) lulus dengan 100.000 pengiriman dalam 20,51 detik dan body 4.177.920 byte, extension 3 byte, serta label Unicode. Ini pengukuran satu runner, bukan jaminan throughput jaringan.
 - [x] Pemeriksaan lokal lanjutan menghasilkan 57 tes lulus dan 0 gagal. Clippy Linux dan Windows MSVC, fmt dan actionlint lulus.
-- [ ] Pengujian UI profil produksi, tema, pembatalan dan pemulihan backup pada runner.
+- [x] Pengujian otomatis profil produksi, penyimpanan tema, pembatalan dialog dan pemulihan backup pada runner. Interaksi manual lintas DPI masih BELUM TERVERIFIKASI.
 - [x] Tes lokal menjalankan 18 skenario terisolasi dalam satu tes agregat termasuk kegagalan DTC, hasil commit tidak diketahui, keterlambatan direktori, respons hilang dan versi pemilik tidak cocok. Lihat [panduan pengujian](RELEASE-1.0.md).
 - [ ] AD, SSH dan MSDTC pada dua Windows fisik atau VM terpisah **BELUM TERVERIFIKASI**.
+
+### Bukti final v1.0.0
+
+[CI Windows commit b39fc00](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52279999402) lulus 93 tes tanpa kegagalan, terdiri atas 76 tes workspace dan 17 tes integrasi MSMQ asli yang dijalankan terpisah. EXE menjalankan 18 skenario sebelum aktivasi MSMQ dan lulus uji pembukaan aplikasi. Skenario ini juga tercakup dalam tes agregat workspace. Peek 100.001 pesan memerlukan 354 ms dan pengiriman 100.000 pesan memerlukan 19,06 detik. Uji sejuta pesan terpisah di atas memakai commit sebelumnya. Tiga pengujian lingkungan tambahan tidak dijalankan.
+
+[Publikasi](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52280558045) mengambil artefak Windows dari run yang sudah lulus. [Rilis stabil](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.0.0) memiliki satu aset VitoExplorer.exe berukuran 14.198.272 byte. SHA-256 unduhan publik cocok dengan nilai GitHub `a0c5922c4bff8a923a3db29a793dff8e8f01c740f2d9e8309cb8d44f865a242d`. Pemeriksaan PE mengonfirmasi GUI x64, pemuatan tertunda mqrt.dll dan tidak ada impor dinamis Visual C++ Redistributable.
