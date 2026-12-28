@@ -3,6 +3,7 @@ mod commands;
 mod dialogs;
 mod look;
 mod messages;
+mod monitor;
 mod private;
 mod shell;
 mod windows;
@@ -14,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Library {
+    #[serde(default)]
+    favorites: BTreeSet<String>,
     named: BTreeMap<String, View>,
     chosen: BTreeMap<String, String>,
     #[serde(default)]
@@ -125,6 +128,8 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    Monitor,
+    Report(String),
     OperationError(String),
     Private(Box<private::Panel>),
     Schema(Vec<SchemaRow>),
@@ -200,6 +205,7 @@ struct SelectionOrder {
     rows: Vec<usize>,
 }
 struct Session {
+    monitor: monitor::Monitor,
     drop_zones: Vec<(egui::Rect, Queue)>,
     other_destinations: Vec<Queue>,
     project: Option<Vec<String>>,
@@ -258,6 +264,7 @@ struct Session {
 impl Session {
     fn new(ctx: &egui::Context, host: String, connect: bool) -> Self {
         let mut s = Self {
+            monitor: Default::default(),
             order: Default::default(),
             drop_zones: Vec::new(),
             other_destinations: Vec::new(),
@@ -319,8 +326,16 @@ impl Session {
     }
     fn dispatch(&mut self, job: Job) {
         if !self.busy {
-            self.bulk = matches!(job, Job::Backup(_) | Job::RestoreBackup(_))
-                || matches!(&job, Job::Apply(plan) if plan.can_cancel());
+            self.monitor.started = Some(Instant::now());
+            self.monitor.can_detach = matches!(
+                job,
+                Job::Refresh(..) | Job::Inspect(_) | Job::Page(..) | Job::Diagnostics(_)
+            );
+            self.monitor.operation = activity(&job).map(|(name, q)| format!("{name} · {q}"));
+            self.bulk = matches!(
+                job,
+                Job::Backup(_) | Job::RestoreBackup(_) | Job::Protected(_)
+            ) || matches!(&job, Job::Apply(plan) if plan.can_cancel());
             self.busy = self.worker.send(job, self.read_only);
             if !self.busy {
                 self.status = "Worker tidak tersedia".into()
@@ -363,7 +378,23 @@ impl Session {
                 self.bulk = false;
             }
             self.searching = false;
+            self.monitor.started = None;
+            if let Some(op) = self.monitor.operation.take() {
+                let result = match &reply {
+                    Ok(Update::Changed(_) | Update::PrivateChanged(_)) => "OK",
+                    Ok(Update::Notice(_)) => "Stopped",
+                    _ => "Check state",
+                };
+                self.monitor
+                    .actions
+                    .push_back(format!("{} · {op} · {result}", grid::clock()));
+                if self.monitor.actions.len() > 50 {
+                    self.monitor.actions.pop_front();
+                }
+                self.monitor.changed = true;
+            }
             match reply {
+                Ok(Update::Report(body)) => self.dialog = Some(Dialog::Report(body)),
                 Ok(Update::OperationError(message)) => {
                     self.status = message.clone();
                     self.dialog = Some(Dialog::OperationError(message));
@@ -450,6 +481,7 @@ impl Session {
                         }
                     }
                     self.queue_mark = None;
+                    self.monitor.observe(&entries);
                     self.entries = entries;
                     if std::mem::take(&mut self.reload_after_refresh)
                         && let Some(q) = &self.queue
@@ -531,6 +563,11 @@ impl Session {
                 self.initializing = false;
                 self.refresh();
             }
+        }
+        if self.monitor.pending_refresh && !self.busy && self.dialog.is_none() {
+            self.monitor.pending_refresh = false;
+            self.reload_after_refresh = true;
+            self.refresh();
         }
         if self.grid.auto
             && self.queue.is_some()
@@ -659,6 +696,11 @@ impl Session {
             self.tab = self.tabs.len();
             self.tabs.push(Location::default());
             self.rebuild = true;
+        }
+        if let Some(ref q) = q {
+            self.monitor.recent.retain(|k| *k != q.format);
+            self.monitor.recent.insert(0, q.format.clone());
+            self.monitor.recent.truncate(12);
         }
         self.queue = q;
         self.group = group;

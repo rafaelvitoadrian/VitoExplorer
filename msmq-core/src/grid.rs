@@ -56,9 +56,19 @@ impl Default for View {
     }
 }
 pub fn timestamp(seconds: u64) -> String {
-    chrono::DateTime::from_timestamp(seconds as i64, 0)
-        .map(|dt| dt.format("%d.%m.%Y %H:%M:%S").to_string())
-        .unwrap_or_default()
+    let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(seconds.try_into().unwrap_or(i64::MAX))
+    else {
+        return String::new();
+    };
+    format!(
+        "{:02}.{:02}.{:04} {:02}:{:02}:{:02}",
+        dt.day(),
+        dt.month() as u8,
+        dt.year(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
 }
 pub fn clock() -> String {
     timestamp(

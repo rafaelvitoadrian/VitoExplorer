@@ -505,3 +505,6 @@ VE menggunakan proses lokal pada host pemilik sesuai batas [MQGetQueueProperties
 
 ## v1.0.0 · Persiapan rilis
 - [ ] Uji beban opsional satu juta pesan, Bulk Paste 100.000 dan body mendekati 4 MiB pada runner Windows. Fixture private test_ dibuat dan dibersihkan oleh tes.
+- [x] Suite 14 skenario terisolasi di msmq-core. Seluruh 56 tes lokal lulus. Simulasi 30 server memakai 15 pasang nama logis dan total 1.020 antrean di memori.
+- [x] quick-xml diperbarui menjadi 0.41.0 untuk RUSTSEC-2026-0194 dan RUSTSEC-2026-0195. chrono diganti time. Audit RustSec mencatat dua dependensi transitif yang tidak dipelihara, paste dan ttf-parser.
+- [ ] Verifikasi Windows untuk monitor, dialog, sumber daya EXE dan alur pencadangan.

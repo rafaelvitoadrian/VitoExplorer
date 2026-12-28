@@ -24,6 +24,12 @@ pub struct Entry {
     pub error: String,
 }
 pub enum Job {
+    Scenarios,
+    Report(String),
+    Protected(Plan),
+    Compare(Queue, Box<[Header; 2]>),
+    Diagnostics(Queue),
+
     Private(Box<msmq_core::admin::Request>),
     Refresh(String, bool, BTreeMap<String, bool>, Vec<(String, bool)>),
     OpenNamed(String, String, bool, BTreeMap<String, bool>),
@@ -76,6 +82,7 @@ pub struct SearchResults {
     pub cancelled: bool,
 }
 pub enum Update {
+    Report(String),
     OperationError(String),
     Private(Box<msmq_core::admin::Snapshot>),
     PrivateChanged(String),
@@ -120,8 +127,14 @@ impl Worker {
             };
             let mut pages = Pages::default();
             for (job, progress, read_only) in requests {
-                let show_error = matches!(&job, Job::Apply(_) | Job::Private(_));
-                let reply = if let Job::Private(r) = &job
+                let operation = activity(&job).map(|(a, q)| (a, q.to_owned()));
+                let show_error = operation.is_some();
+                if !simulation && let Some(info) = &operation {
+                    audit(info, "started");
+                }
+                let reply = if matches!(&job, Job::Scenarios) {
+                    Ok(Update::Report(msmq_core::scenarios::run_all().join("\n")))
+                } else if let Job::Private(r) = &job
                     && !simulation
                 {
                     if r.writes() {
@@ -134,6 +147,14 @@ impl Worker {
                 } else {
                     process(job, &mut pages, &progress, read_only).map_err(|e| e.to_string())
                 };
+                if !simulation && let Some(info) = &operation {
+                    let outcome = match &reply {
+                        Ok(Update::Changed(_) | Update::PrivateChanged(_)) => "completed",
+                        Ok(_) => "not confirmed",
+                        Err(_) => "error - verify state",
+                    };
+                    audit(info, outcome);
+                }
                 if let Err(ref e) = reply {
                     tracing::warn!(error=%e,"MSMQ operation failed");
                 }
@@ -321,6 +342,30 @@ fn search(
     results.cancelled = progress.cancelled();
     Ok(results)
 }
+pub(super) fn activity(job: &Job) -> Option<(&'static str, &str)> {
+    Some(match job {
+        Job::Apply(p) | Job::Protected(p) => (p.operation(), &p.queue().name),
+        Job::Private(r) if r.writes() => ("private admin", &r.host),
+        Job::Create(path, _) => ("create", path),
+        Job::SetOutgoing(q, ..) => ("outgoing", &q.name),
+        Job::ApplySchema(_) => ("schema", "local"),
+        _ => return None,
+    })
+}
+fn audit(info: &(&str, String), result: &str) {
+    use std::io::Write;
+    if let Ok(folder) = view_path(".") {
+        let path = folder.with_file_name("operations.jsonl");
+        let event = serde_json::json!({"time":grid::clock(),"action":info.0,"queue_or_host":info.1,"result":result});
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{event}");
+        }
+    }
+}
 fn view_path(host: &str) -> msmq_core::Result<std::path::PathBuf> {
     let dir = std::env::var_os("LOCALAPPDATA")
         .ok_or(msmq_core::Error::Refused("LOCALAPPDATA unavailable"))?;
@@ -348,6 +393,43 @@ fn process(
     use msmq_core::{Error, archive, archive::Data};
 
     Ok(match job {
+        Job::Report(report) => {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Text", &["txt"])
+                .save_file()
+            else {
+                return Ok(Update::Notice("Cancelled".into()));
+            };
+            std::fs::write(path, report).map_err(|_| Error::Refused("Cannot export report"))?;
+            Update::Notice("Report saved".into())
+        }
+        Job::Protected(plan) => {
+            if read_only || !plan.backup_eligible() {
+                return Err(Error::Refused("Protected operation refused"));
+            }
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("VE message backup", &["vebackup"])
+                .save_file()
+            else {
+                return Ok(Update::Notice("Cancelled before backup".into()));
+            };
+            pages.cursor = None;
+            msmq_core::backup::save_queue(&path, plan.queue(), progress)?;
+            let backup = msmq_core::backup::Backup::inspect_with_progress(&path, progress)?;
+            let mut keys = Vec::new();
+            backup.restore_with_progress(progress, |msg| {
+                keys.push(msg.header.key);
+                Ok(())
+            })?;
+            if !plan.matches_backup(&keys) {
+                return Err(Error::Refused(
+                    "Backup differs from reviewed messages. No deletion.",
+                ));
+            }
+            progress.check()?;
+            msmq_core::execute_with_progress(&b, plan, read_only, progress)?;
+            Update::Changed(format!("Completed · verified backup {}", path.display()))
+        }
         Job::LoadProject => {
             let Some(file) = rfd::FileDialog::new()
                 .add_filter("VE project", &["veproject"])
@@ -901,6 +983,87 @@ fn common(
 ) -> msmq_core::Result<Update> {
     use msmq_core::Error;
     Ok(match job {
+        Job::Diagnostics(q) => {
+            let mut report = format!("{}\n{}\n", q.name, q.format);
+            let mut line = |label: &str, res: mq::Result<String>| {
+                report.push_str(&format!(
+                    "\n{label}   {}",
+                    res.unwrap_or_else(|e| format!("Unavailable · {e}"))
+                ))
+            };
+            line("Peek / count", b.count(&q).map(|n| n.to_string()));
+            line(
+                "Transaction mode",
+                b.settings(&q).map(|s| {
+                    if s.transactional {
+                        "Transactional"
+                    } else {
+                        "Nontransactional"
+                    }
+                    .into()
+                }),
+            );
+            line("Identity", b.identity(&q));
+            if q.host == "." || q.directory_queue() {
+                line("Read permissions", b.permissions(&q).map(|_| "OK".into()));
+            }
+            report.push_str(if q.writable().is_ok() {
+                "\nVE writes enabled. Windows permissions still apply."
+            } else {
+                "\nVE writes blocked."
+            });
+            if !lab_mode() {
+                report.push_str(&format!(
+                    "\nWindows SSH client installed   {}\nLocal MSDTC transaction   {}",
+                    crate::host::ssh_available(),
+                    if mq::Transaction::distributed().is_ok() {
+                        "OK"
+                    } else {
+                        "unavailable"
+                    }
+                ));
+                report.push_str("\nRemote SSH authentication and network DTC not tested.");
+            }
+            Update::Report(report)
+        }
+        Job::Compare(q, headers) => {
+            let a = b.read(&q, &headers[0])?;
+            let d = b.read(&q, &headers[1])?;
+            let same = a.body == d.body && a.extension == d.extension;
+            let mut report = format!(
+                "{}\nLookup IDs   {} / {}\n{}\n",
+                q.name,
+                a.header.key.lookup,
+                d.header.key.lookup,
+                if same {
+                    "Possible duplicate · body and extension match"
+                } else {
+                    "Different payloads"
+                }
+            );
+            for (label, left, right) in [
+                ("Body", a.body, d.body),
+                ("Extension", a.extension, d.extension),
+            ] {
+                let offset = left
+                    .iter()
+                    .zip(&right)
+                    .position(|(l, r)| l != r)
+                    .unwrap_or(left.len().min(right.len()));
+                report.push_str(&format!(
+                    "\n{label}   {} / {} bytes · {}",
+                    left.len(),
+                    right.len(),
+                    if left == right {
+                        "identical".to_string()
+                    } else {
+                        format!("first difference at byte {offset} (zero-based)")
+                    }
+                ));
+            }
+            report.push_str(&format!("\nLabel   {:?} / {:?}\nPriority   {} / {}\nBody type   {} / {}\nAppSpecific   {} / {}\nCorrelation equal   {}",a.header.label,d.header.label,a.header.priority,d.header.priority,a.header.body_type,d.header.body_type,a.header.app_specific,d.header.app_specific,a.header.correlation==d.header.correlation));
+            Update::Report(report)
+        }
         Job::Inspect(mut q) => {
             let declared = q.remote_transactional.take();
             let tx = b.settings(&q)?.transactional;

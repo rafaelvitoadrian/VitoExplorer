@@ -131,7 +131,12 @@ impl App {
                         ui.close();
                     }
                 });
+                ui.menu_button("Tools", |ui| s.tools_menu(ui));
                 ui.menu_button("Help", |ui| {
+                    ui.hyperlink_to(
+                        "Check for updates…",
+                        "https://github.com/rafaelvitoadrian/VitoExplorer/releases/latest",
+                    );
                     if item(ui, "About VitoExplorer VE", "", true) {
                         s.dialog = Some(Dialog::About)
                     }
@@ -230,6 +235,16 @@ impl App {
                             } else {
                                 format!("{name} (Remote MSMQ)")
                             };
+                            let health = if s.busy {
+                                "…"
+                            } else if !s.diagnostics.is_empty() {
+                                "!"
+                            } else if s.entries.is_empty() {
+                                "?"
+                            } else {
+                                "✓"
+                            };
+                            let label = format!("{health}  {label}");
                             let r = ui
                                 .horizontal(|ui| {
                                     glyph(ui, Icon::Server);
@@ -306,6 +321,17 @@ impl App {
                 s.reset();
                 s.reload_after_refresh = true;
                 s.refresh();
+            }
+        }
+        if self
+            .sessions
+            .iter_mut()
+            .any(|s| std::mem::take(&mut s.monitor.changed))
+        {
+            for (index, s) in self.sessions.iter_mut().enumerate() {
+                if index != self.active {
+                    s.monitor.pending_refresh = true;
+                }
             }
         }
         if let Some(hosts) = self.sessions[self.active].project.take() {
@@ -391,9 +417,16 @@ impl Session {
             ui.separator();
             ui.strong(&self.host);
             ui.add_enabled_ui(!self.busy && self.dialog.is_none(), |ui| {
+                if ui.button("Run All Scenarios").clicked() {
+                    self.dispatch(Job::Scenarios);
+                }
                 let before = self.fault;
                 for (fault, title) in [
                     (Fault::Healthy, "Online"),
+                    (Fault::Reader, "Reader"),
+                    (Fault::DtcDown, "DTC down"),
+                    (Fault::Uncertain, "Lost commit reply"),
+                    (Fault::Slow, "Slow"),
                     (Fault::Offline, "Offline"),
                     (Fault::Denied, "Access denied"),
                     (Fault::DirectoryDown, "AD offline"),
@@ -410,6 +443,12 @@ impl Session {
         let hint = match self.fault {
             Fault::Healthy => {
                 "Try test_orders → test_inbox. Clear Read-only, then right-click each queue → Check Remote Queue → Enable writes."
+            }
+            Fault::Reader => "Peek allowed. Lab writes are denied.",
+            Fault::Slow => "Simulated inventory delay of 350 ms per queue group.",
+            Fault::DtcDown => "Distributed pulls refused. Select Online to restore DTC.",
+            Fault::Uncertain => {
+                "Destination commits but the response is lost. Verify both queues before retrying."
             }
             Fault::Offline => "Server unreachable. Select Online to reconnect.",
             Fault::Denied => "Access denied for this server. Select Online to restore access.",
@@ -455,6 +494,14 @@ impl Session {
             }
             if self.busy {
                 ui.spinner();
+                if self.monitor.can_detach && !self.monitor.detached && self.monitor.started.is_some_and(|t|t.elapsed().as_secs()>=15)
+                    && ui.button("Disconnect stalled read").on_hover_text("Drop the result and start a read-only connection. Windows may finish the old call later.").clicked(){
+                    self.worker=Worker::new(ui.ctx().clone());
+                    self.busy=false;
+                    self.monitor.detached=true;
+                    self.read_only=true;
+                    self.protect();
+                }
                 if self.searching {
                     ui.label("Scanning queue (peek)");
                     if ui.button("Cancel scan").clicked() {

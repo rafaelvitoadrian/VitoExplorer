@@ -42,6 +42,13 @@ pub fn serve() -> i32 {
 }
 
 const NO_REPLY: &str = "No valid reply from the queue owner. Check OpenSSH, the trusted host key, the remote EXE and the queue state before retrying.";
+pub fn ssh_available() -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|root| {
+        std::path::PathBuf::from(root)
+            .join(r"System32\OpenSSH\ssh.exe")
+            .is_file()
+    })
+}
 pub fn call(r: &Request, read_only: bool) -> Response {
     r.validate(read_only).map_err(|e| e.to_string())?;
     let mut json = serde_json::to_vec(r).map_err(|e| e.to_string())?;

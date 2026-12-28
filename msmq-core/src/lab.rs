@@ -18,6 +18,10 @@ pub enum Fault {
     DirectoryDown,
     LostReceipt,
     AbortCommit,
+    Reader,
+    DtcDown,
+    Uncertain,
+    Slow,
 }
 
 struct Store {
@@ -87,6 +91,12 @@ impl Lab {
         self.fault(host)?.set(fault);
         Ok(())
     }
+    fn can_write(&self, host: &str) -> Result<()> {
+        if self.current_fault(host)? == Fault::Reader {
+            return Err(Error::Invalid("Lab reader cannot write"));
+        }
+        Ok(())
+    }
     fn check(&self, host: &str, public: bool) -> Result<()> {
         match self.fault(host)?.get() {
             Fault::Offline => Err(Error::Invalid("Lab server offline")),
@@ -108,6 +118,7 @@ impl Lab {
         transactional: bool,
     ) -> Result<Queue> {
         self.check(host, !private)?;
+        self.can_write(host)?;
         let name = mq::path(host, leaf, private)?;
         let mut stores = self.stores.borrow_mut();
         if stores
@@ -149,6 +160,9 @@ impl Lab {
     }
     pub fn list(&self, host: &str, private: bool) -> Result<Vec<(Queue, u32, u32)>> {
         self.check(host, !private)?;
+        if self.current_fault(host)? == Fault::Slow {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+        }
         Ok(self
             .stores
             .borrow()
@@ -233,6 +247,11 @@ impl Backend for Lab {
         Ok(Transaction::default())
     }
     fn validate_pull(&self, from: &Queue, to: &Queue) -> Result<()> {
+        if self.current_fault(&from.host)? == Fault::DtcDown
+            || self.current_fault(&to.host)? == Fault::DtcDown
+        {
+            return Err(Error::Invalid("Lab MSDTC unavailable"));
+        }
         if from.host.eq_ignore_ascii_case(&to.host) {
             return Err(Error::Invalid(
                 "Choose the other lab host for a transactional pull",
@@ -269,7 +288,9 @@ impl Backend for Lab {
                 return Err(Error::Invalid("Duplicate receive"));
             }
         }
+        let mut uncertain = false;
         for (q, _) in &sends {
+            uncertain |= self.current_fault(&q.host)? == Fault::Uncertain;
             if self.current_fault(&q.host)? == Fault::AbortCommit {
                 return Err(Error::Invalid(
                     "Lab coordinator aborted before commit. Neither queue changed.",
@@ -286,6 +307,11 @@ impl Backend for Lab {
                 .iter()
                 .map(|m| m.body.len() + m.extension.len())
                 .sum();
+        }
+        if uncertain {
+            return Err(Error::Uncertain(
+                "Lab lost the commit response. Inspect both queues.".into(),
+            ));
         }
         Ok(())
     }
@@ -309,6 +335,7 @@ impl Backend for Lab {
         self.visit(q, |s| Ok(s.acl.clone()))
     }
     fn set_permissions(&self, q: &Queue, acl: &str) -> Result<()> {
+        self.can_write(&q.host)?;
         if !acl.starts_with("D:") || !acl.contains('(') {
             return Err(Error::Invalid("Invalid lab DACL"));
         }
@@ -327,6 +354,7 @@ impl Backend for Lab {
         })
     }
     fn send(&self, q: &Queue, m: &Message, tx: Option<&Transaction>) -> Result<[u8; 20]> {
+        self.can_write(&q.host)?;
         m.validate()?;
         let mut msg = m.clone();
         let lookup = self.next();
@@ -349,6 +377,7 @@ impl Backend for Lab {
         Ok(id)
     }
     fn remove(&self, q: &Queue, key: Key, tx: Option<&Transaction>) -> Result<()> {
+        self.can_write(&q.host)?;
         if let Some(tx) = tx {
             if !tx.pull || !self.settings(q)?.transactional {
                 return Err(Error::Invalid(
@@ -390,12 +419,14 @@ impl Backend for Lab {
         self.visit(q, |s| Ok(s.messages.iter().map(|m| m.header.key).collect()))
     }
     fn delete(&self, q: &Queue) -> Result<()> {
+        self.can_write(&q.host)?;
         self.settings(q)?;
         let key = self.visit(q, |s| Ok(s.queue.format.clone()))?;
         self.stores.borrow_mut().remove(&key);
         Ok(())
     }
     fn configure(&self, q: &Queue, settings: &Settings) -> Result<()> {
+        self.can_write(&q.host)?;
         if settings.label.encode_utf16().count() > 124 || settings.label.contains('\0') {
             return Err(Error::Invalid("Invalid queue label"));
         }

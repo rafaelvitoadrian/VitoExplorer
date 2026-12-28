@@ -62,6 +62,20 @@ impl Session {
         let mut follow = None;
         let mut caption = "Continue";
         match dialog {
+            Dialog::Monitor => {
+                self.monitor_panel(ui);
+                caption = "Export report";
+                proceed = !lab_mode();
+            }
+            Dialog::Report(body) => {
+                ui.heading("Results");
+                ui.label(body.as_str());
+                if ui.button("Copy report").clicked() {
+                    ui.ctx().copy_text(body.clone());
+                }
+                caption = "Export report";
+                proceed = !lab_mode();
+            }
             Dialog::OperationError(message) => {
                 ui.heading("Operation did not complete normally");
                 ui.strong(&self.host);
@@ -721,6 +735,15 @@ impl Session {
                 ui.heading("Confirm Operation");
                 ui.separator();
                 ui.label(p.description());
+                if !lab_mode() && p.backup_eligible() {
+                    ui.checkbox(
+                        &mut self.monitor.backup,
+                        "Save and verify a message backup before deleting",
+                    );
+                    if self.monitor.backup {
+                        ui.label("Choose a new protected file after confirming. Cancellation or verification failure stops deletion. Backup contains readable message data.");
+                    }
+                }
                 caption = "Confirm";
                 proceed = !self.read_only;
             }
@@ -828,6 +851,8 @@ impl Session {
             return;
         }
         match dialog {
+            Dialog::Monitor => self.dispatch(Job::Report(self.report())),
+            Dialog::Report(body) => self.dispatch(Job::Report(body)),
             Dialog::OperationError(_) => {}
             Dialog::Private(panel) => panel.accept(self),
             Dialog::Outgoing(q, status) => {
@@ -1017,6 +1042,9 @@ impl Session {
                         templates: None,
                     })
                 }
+            }
+            Dialog::Confirm(p) if !lab_mode() && self.monitor.backup && p.backup_eligible() => {
+                self.dispatch(Job::Protected(*p))
             }
             Dialog::Confirm(p) => self.dispatch(Job::Apply(*p)),
             Dialog::Props(s) => self.review(Action::Configure(s)),

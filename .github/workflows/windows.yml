@@ -31,12 +31,15 @@ jobs:
           $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
             Where-Object name -eq 'vito-explorer' | Select-Object -ExpandProperty version
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw "Tag mismatch" }
+          $env:VE_RC = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          if (!$env:VE_RC) { throw "Windows SDK required" }
           cargo build --release --locked --target x86_64-pc-windows-msvc -p vito-explorer
           if ($LASTEXITCODE -ne 0) { throw "Portable build failed" }
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Copy-Item 'target\x86_64-pc-windows-msvc\release\vito-explorer.exe' 'dist\VitoExplorer.exe'
           if (@(Get-ChildItem dist -Force).Count -ne 1) { throw "Portable artifact must run by itself" }
           $exe = (Resolve-Path 'dist\VitoExplorer.exe').Path
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw "Missing or stale EXE version" }
           $runtimePresent = Test-Path "$env:SystemRoot\System32\mqrt.dll"
           $probe = Start-Process $exe -ArgumentList '--check-msmq' -WorkingDirectory (Split-Path $exe) -Wait -PassThru
           $expected = if ($runtimePresent) { 0 } else { 2 }

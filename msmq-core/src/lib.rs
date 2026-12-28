@@ -10,6 +10,7 @@ pub mod grid;
 pub mod lab;
 mod nbfx;
 pub mod preview;
+pub mod scenarios;
 pub mod search;
 mod wcf_dictionary;
 use msmq_sys as mq;
@@ -171,10 +172,44 @@ pub struct Plan {
     purge_keys: Vec<Key>,
 }
 impl Plan {
+    pub fn queue(&self) -> &Queue {
+        &self.request.queue
+    }
+    pub fn backup_eligible(&self) -> bool {
+        matches!(self.request.action, Action::Purge | Action::DeleteQueue)
+    }
+    pub fn matches_backup(&self, keys: &[Key]) -> bool {
+        self.backup_eligible() && self.purge_keys == keys
+    }
+    pub fn operation(&self) -> &'static str {
+        match self.request.action {
+            Action::Move(_) => "move",
+            Action::Copy(_) => "copy",
+            Action::Delete => "delete messages",
+            Action::Purge => "purge",
+            Action::DeleteQueue => "delete queue",
+            Action::Permissions { .. } => "permissions",
+            Action::Configure(_) => "properties",
+            Action::Send(_) => "send",
+            Action::Bulk { .. } => "bulk send",
+            Action::Replace(_) => "replace",
+            Action::Balance(_) => "load balance",
+            Action::Restore(_) | Action::RestoreBackup(_) => "restore",
+            Action::Replay(_) => "replay",
+            Action::Subqueue(_) | Action::ReturnToParent => "subqueue",
+        }
+    }
+
     pub fn can_cancel(&self) -> bool {
         matches!(
             self.request.action,
-            Action::Bulk { .. } | Action::Purge | Action::RestoreBackup(_)
+            Action::Bulk { .. }
+                | Action::Purge
+                | Action::RestoreBackup(_)
+                | Action::Move(_)
+                | Action::Copy(_)
+                | Action::Balance(_)
+                | Action::Delete
         )
     }
     pub fn description(&self) -> String {
@@ -485,7 +520,7 @@ pub fn prepare(b: &impl Backend, request: Request) -> Result<Plan> {
         }
     }
     let count = b.count(q)?;
-    let purge_keys = if matches!(request.action, Action::Purge) {
+    let purge_keys = if matches!(request.action, Action::Purge | Action::DeleteQueue) {
         let keys = b.keys(q, count)?;
         if keys.len() != count as usize {
             return Err(Error::Refused("Queue changed while reviewing purge"));
@@ -620,6 +655,15 @@ pub fn execute_with_progress<B: Backend>(
         b.send(q, m, tx.as_ref())?;
     } else {
         for (done, h) in r.selection.iter().enumerate() {
+            if progress.cancelled() {
+                if tx.is_some() || done == 0 {
+                    return progress.check();
+                }
+                return Err(Error::Partial {
+                    done,
+                    reason: "Stopped by operator".into(),
+                });
+            }
             let step = || -> mq::Result<()> {
                 match &r.action {
                     Action::Replay(origin) => {
@@ -666,9 +710,11 @@ pub fn execute_with_progress<B: Backend>(
                     reason: e.to_string(),
                 });
             }
+            progress.advance();
         }
     }
     if let Some(t) = tx {
+        progress.check()?;
         b.commit(t)?
     }
     Ok(())
