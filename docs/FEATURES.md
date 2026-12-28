@@ -502,3 +502,6 @@ VE menggunakan proses lokal pada host pemilik sesuai batas [MQGetQueueProperties
 - [ ] Pengujian fisik dua host, transport SSH Windows, DTC jaringan, perubahan DACL melalui SSH, serta interaksi mouse pada kedua dialog baru **BELUM TERVERIFIKASI**.
 
 [EXE portabel](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v0.9.0/VitoExplorer.exe) telah diunduh kembali. Satu aset GUI Windows x64 berukuran 13.744.128 byte dengan SHA-256 `1768580aaa4fbd21c031df0c91a81a61b2c53c6390488cb3c20c172d6166aa55` cocok dengan catatan rilis. Pemeriksaan impor menunjukkan xolehlp.dll dari Windows, mqrt.dll dimuat secara tertunda, dan tidak ada impor dinamis Visual C++ Redistributable.
+
+## v1.0.0 · Persiapan rilis
+- [ ] Uji beban opsional satu juta pesan, Bulk Paste 100.000 dan body mendekati 4 MiB pada runner Windows. Fixture private test_ dibuat dan dibersihkan oleh tes.

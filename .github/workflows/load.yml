@@ -1,0 +1,19 @@
+name: Million message MSMQ test
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      VE_MILLION: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          Install-WindowsFeature MSMQ-Server
+          Start-Service MSMQ
+      - run: cargo test --locked -p msmq-sys --test live live_pages_large_queue -- --ignored --nocapture

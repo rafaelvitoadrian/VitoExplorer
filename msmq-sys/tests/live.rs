@@ -67,7 +67,7 @@ fn live_peek_unicode_large_purge_missing() {
     configure(&q.format, &props).unwrap();
     assert_eq!(settings(&q.format).unwrap(), props);
     let mut msg = Message {
-        body: vec![42; 1024 * 1024],
+        body: vec![42; 4 * 1024 * 1024 - 16384],
         extension: vec![0, 1, 255],
         ..Default::default()
     };
@@ -150,13 +150,18 @@ fn live_acl_denies_peek() {
 
 #[test]
 #[ignore = "requires Windows MSMQ"]
-fn live_pages_100001() {
+fn live_pages_large_queue() {
     let _com = Apartment::enter().unwrap();
     let q = Fixture::new("paging", false);
     q.check();
     let mut ids = std::collections::HashSet::new();
     let message = Message::default();
-    for _ in 0..100001 {
+    let total = if std::env::var_os("VE_MILLION").is_some() {
+        1_000_000
+    } else {
+        100_001
+    };
+    for _ in 0..total {
         assert!(ids.insert(send(&q.format, &message, None).unwrap()));
     }
     let mut cursor = Cursor::open(&q.format).unwrap();
@@ -164,15 +169,15 @@ fn live_pages_100001() {
     while !ids.is_empty() {
         let rows = cursor.page(500).unwrap();
         assert!(!rows.is_empty(), "missing {} ids", ids.len());
-        if ids.len() == 100001 {
+        if ids.len() == total {
             println!("first page {:?}", start.elapsed());
         }
         for row in rows {
             assert!(ids.remove(&row.key.id));
         }
     }
-    assert_eq!(stats(".", &q.format).unwrap().0, 100001);
-    println!("100001 peeked in {:?}", start.elapsed());
+    assert_eq!(stats(".", &q.format).unwrap().0, total as u32);
+    println!("{total} peeked in {:?}", start.elapsed());
 }
 
 #[test]

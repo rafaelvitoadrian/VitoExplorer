@@ -603,3 +603,22 @@ fn private_owner_stdio_roundtrip_on_disposable_queue() {
     let format = guard.0.take().unwrap();
     assert!(mq::settings(&format).is_err());
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn live_bulk_100k() {
+    let _com = mq::Apartment::enter().unwrap();
+    let fixture = Fixture::new(false);
+    fixture.run(vec![], Action::Send(Message::default()));
+    let start = std::time::Instant::now();
+    fixture.run(
+        fixture.rows(),
+        Action::Bulk {
+            repetitions: 100_000,
+            delay: 0,
+            templates: None,
+        },
+    );
+    assert_eq!(Windows.count(&fixture.0).unwrap(), 100_001);
+    println!("100000 bulk sends in {:?}", start.elapsed());
+}
