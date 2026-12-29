@@ -527,3 +527,24 @@ VE menggunakan proses lokal pada host pemilik sesuai batas [MQGetQueueProperties
 - [x] Pencarian global dari **Search Queue** sudah memakai urutan lintas halaman sebelum rilis ini. Tabel utama tetap memfilter halaman aktif. V1.1 menambahkan menu header dan filter bertingkat.
 - [ ] Uji perangkat fisik untuk drag antarjendela, perubahan DPI, pengaturan project, pintasan, navigasi tab dan dialog baru.
 - [ ] AD, SSH dan MSDTC antarhost asli, kompatibilitas arsip Cogin, serta Authenticode belum terverifikasi. Tidak ada klaim kesetaraan penuh dengan QueueExplorer.
+
+### Cakupan dan pekerjaan terbuka setelah pengujian
+
+| Area | Batas versi 1.1.0 |
+|---|---|
+| Pemerataan | Berdasarkan snapshot jumlah antrean, maksimal 10.000 pemindahan per rencana. Satu host, 2–32 queue. Seluruh queue transactional harus lokal. Jalur tanpa transaksi berpotensi selesai sebagian. Perubahan eksternal setelah pemeriksaan terakhir tidak dapat dikunci oleh VE. |
+| Antarmuka | Project mengingat urutan, grup server dan nama antrean untuk tab. Startup memakai snapshot pilihan pengguna, tanpa pemulihan otomatis seluruh posisi docking, tab filter sementara dan posisi layar setelah crash. Grup kosong tidak disimpan. Konfirmasi keselamatan tetap wajib. |
+| Filter dan view | Grup OR berisi aturan AND, hingga 8 grup. Menu nilai memakai hingga 24 nilai berbeda halaman aktif. Join columns menggunakan kolom view kedua dan pengaturan view aktif. Belum ada penyunting pohon ekspresi bebas. |
+| Pencarian | Laporan lintas queue terbatas pada ID, Correlation ID, label atau kecocokan body dan extension. Tidak merekonstruksi seluruh perjalanan pesan. Ringkasan server memakai data sampel terakhir. |
+| Schema dan data | Pratinjau dan penyalinan definisi lokal tidak meliputi semua atribut MSMQ, ACL, atau migrasi penuh. Properti pesan yang bisa dikirim masih terbatas. NRBF menampilkan sebagian record secara statis. |
+| Operasional | Uji berulang otomatis pendek tersedia. Uji 8–24 jam, pemantauan proses GUI jangka panjang, verifikasi pembaruan dalam aplikasi, backup dan replay terjadwal, serta notifikasi eksternal belum tuntas. Audit lokal bersifat best effort. |
+| Lingkungan | Active Directory, SSH dan MSDTC pada dua host nyata, interoperabilitas .mq Cogin, pengujian manual visual dan tanda tangan penerbit tetap memerlukan validasi atau bahan tambahan. |
+
+### Bukti final v1.1.0
+
+- [x] [CI main](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52479512619) dan [CI tag](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52479587718) pada 7e2cd17 masing-masing lulus 102 tes Windows. Sebanyak 83 tes workspace dan 19 tes integrasi MSMQ asli dijalankan pada runner Windows tunggal. Tiga tes tambahan untuk AD dan remote tidak dijalankan.
+- [x] Pemerataan transactional 6/0/0 menjadi 2/2/2, pemeriksaan ulang rencana lama, verifikasi isi enam pesan dan pencarian salinan lintas dua queue tanpa mengonsumsi pesan.
+- [x] Lab EXE 20 skenario, pengulangan terisolasi 10 detik dengan sampling memori, startup lab dan aplikasi, pemeriksaan versi EXE, fmt dan Clippy. Skenario juga diuji oleh satu tes agregat. Tidak dijumlahkan dua kali. RustSec lokal tanpa pembaruan basis data masih mencatat paste dan ttf-parser sebagai tidak dipelihara.
+- [x] [Rilis v1.1.0](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.1.0) memiliki satu aset VitoExplorer.exe 14.607.872 byte. SHA-256 unduhan publik a0001ad62b1527741d80df0ecb8f606871a89daee5c54945bf13ef1abfce657c cocok dengan GitHub. GUI Windows x64, mqrt.dll dimuat tertunda, tanpa impor dinamis Visual C++ Redistributable.
+
+[Checklist pengujian laptop](TEST-1.1.md) · [Prompt ChatGPT Desktop](PROMPT-1.1.md)

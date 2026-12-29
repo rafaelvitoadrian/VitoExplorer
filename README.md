@@ -27,7 +27,7 @@ Jika ingin memeriksa unduhan, bandingkan hasil `Get-FileHash .\VitoExplorer.exe 
 - **Custom Folders** menerima aturan seperti `@Private|@Public|!archive`. Tambahkan pengecualian manual lewat pemilih queue. Log operasi berotasi pada 4 MiB dengan tiga cadangan lokal. Beberapa proses dapat menulis bersamaan sehingga log ini hanya untuk diagnosis.
 - Jalankan `.\VitoExplorer.exe --lab-soak 60 | Out-String` untuk mengulang simulasi selama 60 detik. Batas durasi 1–86.400 detik. Untuk memantau memori, jalankan `./scripts/Lab-Soak.ps1 -Executable .\VitoExplorer.exe -Seconds 60` dari source tree. Skrip bersifat opsional.
 
-Baca [catatan rilis dan batas dukungan](docs/RELEASE-1.0.md) sebelum membuka akses tulis. Di **Tools**, gunakan **Connection Profile…** untuk pengaturan host, **Queue Diagnostics…** untuk memeriksa queue, atau **Compare Two Messages…** setelah memilih dua pesan. Tema terang dan penyimpanan tampilan tersedia di **View**.
+Baca [checklist laptop v1.1.0](docs/TEST-1.1.md) dan [prompt ChatGPT Desktop](docs/PROMPT-1.1.md) sebelum membuka akses tulis. Di **Tools**, gunakan **Connection Profile…** untuk pengaturan host, **Queue Diagnostics…** untuk memeriksa queue, atau **Compare Two Messages…** setelah memilih dua pesan. Tema terang dan penyimpanan tampilan tersedia di **View**.
 
 Pilih **Tools → Run All Scenarios** untuk menjalankan 20 skenario terisolasi tanpa server tambahan. Dari PowerShell gunakan `.\VitoExplorer.exe --lab-check | Out-String`.
 
