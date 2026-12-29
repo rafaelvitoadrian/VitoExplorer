@@ -5,6 +5,7 @@ pub mod backup;
 pub mod bulk;
 pub mod column;
 pub mod compression;
+pub mod equalize;
 pub mod exchange;
 pub mod grid;
 pub mod lab;
@@ -322,6 +323,9 @@ impl Plan {
     }
 }
 pub trait Backend {
+    fn first(&self, _: &Queue, _: usize) -> mq::Result<Vec<Header>> {
+        Err(mq::Error::Invalid("Peek unavailable"))
+    }
     type Tx;
     fn begin(&self) -> mq::Result<Self::Tx>;
     fn validate_pull(&self, _from: &Queue, _to: &Queue) -> mq::Result<()> {
@@ -745,6 +749,18 @@ fn same_payload(copy: &Message, m: &Message) -> bool {
 pub struct Windows;
 #[cfg(windows)]
 impl Backend for Windows {
+    fn first(&self, q: &Queue, n: usize) -> mq::Result<Vec<Header>> {
+        let mut cursor = mq::Cursor::open(&q.format)?;
+        let mut rows = vec![];
+        while rows.len() < n {
+            let batch = cursor.page(n - rows.len())?;
+            if batch.is_empty() {
+                break;
+            }
+            rows.extend(batch);
+        }
+        Ok(rows)
+    }
     type Tx = mq::Transaction;
     fn permissions(&self, q: &Queue) -> mq::Result<String> {
         mq::permissions(&q.format)

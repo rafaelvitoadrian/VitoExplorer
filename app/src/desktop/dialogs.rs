@@ -62,6 +62,36 @@ impl Session {
         let mut follow = None;
         let mut caption = "Continue";
         match dialog {
+            Dialog::Preferences(auto, body, ext, zoom) => {
+                ui.heading("Preferences · this computer");
+                ui.add(egui::Slider::new(zoom, 75..=200).text("UI size (%)"));
+                ui.checkbox(auto, "Detect body viewer automatically");
+                for (label, index) in [("Body", &mut *body), ("Extension", &mut *ext)] {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label);
+                        for (i, name) in [
+                            (1, "UTF-8"),
+                            (2, "UTF-16 LE"),
+                            (3, "UTF-16 BE"),
+                            (4, "XML"),
+                            (5, "JSON"),
+                            (6, "Hex"),
+                        ] {
+                            ui.selectable_value(index, i, name);
+                        }
+                    });
+                }
+                ui.label(
+                    "Named views may override these defaults. Safety confirmations stay enabled.",
+                );
+                if ui.button("Reset defaults").clicked() {
+                    *auto = true;
+                    *body = 1;
+                    *ext = 6;
+                    *zoom = 100;
+                }
+                caption = "Save preferences";
+            }
             Dialog::Profile(alias, auto, seconds) => {
                 ui.heading("Connection Profile");
                 ui.strong(computer(&self.host));
@@ -108,6 +138,62 @@ impl Session {
             }
             Dialog::Private(panel) => {
                 (proceed, caption) = panel.fields(ui, &self.host, self.read_only);
+            }
+            Dialog::EditSchema(rows) => {
+                ui.heading("Import schema · rename or duplicate");
+                let mut copy = None;
+                let mut remove = None;
+                for (i, row) in rows.iter_mut().enumerate() {
+                    ui.push_id(i, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(if row.private { "Private" } else { "Public" });
+                            ui.text_edit_singleline(&mut row.name);
+                            if ui.button("Duplicate").clicked() {
+                                copy = Some(row.clone())
+                            }
+                            if ui.button("Omit").clicked() {
+                                remove = Some(i)
+                            }
+                        })
+                    });
+                }
+                if let Some(i) = remove {
+                    rows.remove(i);
+                }
+                if let Some(mut row) = copy {
+                    row.name.push_str("_copy");
+                    rows.push(row)
+                }
+                proceed = !self.read_only && msmq_core::archive::validate_schema(rows).is_ok();
+                if !proceed {
+                    ui.label("Use 1–128 valid, distinct queue names.");
+                }
+                caption = "Preview changes";
+            }
+            Dialog::Equalize(queues) => {
+                ui.heading("Equalize Queue Counts");
+                ui.label("Choose 2–32 queues on this computer. Stop other producers and consumers first.");
+                for e in &self.entries {
+                    if !matches!(e.group, "Private" | "Public") || e.queue.writable().is_err() {
+                        continue;
+                    }
+                    let mut on = queues.contains(&e.queue);
+                    if ui.checkbox(&mut on, &e.queue.name).changed() {
+                        if on {
+                            queues.push(e.queue.clone())
+                        } else {
+                            queues.retain(|q| q != &e.queue)
+                        }
+                    }
+                }
+                proceed = !self.read_only && (2..=32).contains(&queues.len());
+                caption = "Review moves";
+            }
+            Dialog::ConfirmEqualize(r) => {
+                ui.heading("Confirm queue moves");
+                ui.label(r.summary());
+                proceed = !self.read_only && r.total() > 0;
+                caption = "Move messages";
             }
             Dialog::Schema(rows) => {
                 ui.heading("Review Queue Definitions");
@@ -156,9 +242,19 @@ impl Session {
                 ui.heading("Custom Queue Folder");
                 ui.label("Folder name");
                 ui.text_edit_singleline(name);
-                ui.label("Match queue path (% wildcard)");
+                ui.label("Rules separated by |. Use % wildcard, ! to exclude, @Private / @Public / @Journal for type. Prefix a path with + for manual inclusion.");
+                ui.label("Example   @Private|@Public|!archive|+server\\orders");
+                ui.menu_button("Add queue manually", |ui| {
+                    for e in &self.entries {
+                        if ui.button(&e.queue.name).clicked() {
+                            pattern.push_str(&format!("|+{}", e.queue.name));
+                            ui.close();
+                        }
+                    }
+                });
                 ui.text_edit_singleline(pattern);
-                proceed = !name.trim().is_empty() && !pattern.trim().is_empty();
+                proceed =
+                    !name.trim().is_empty() && !pattern.trim().is_empty() && pattern.len() <= 4096;
                 caption = "Save Folder";
             }
             Dialog::RemoteQueue {
@@ -492,6 +588,7 @@ impl Session {
                 }
                 if let Some(i) = del {
                     v.custom.remove(i);
+                    v.alternatives.clear();
                     v.columns.retain(|&i| i < grid::CUSTOM);
                     v.columns
                         .extend(grid::CUSTOM..grid::CUSTOM + v.custom.len());
@@ -529,9 +626,49 @@ impl Session {
                         ui.end_row();
                     }
                 });
-                ui.label("Filters apply to the loaded page. Use % as wildcard or >= for numeric comparisons.");
+                ui.label("AND one of these groups • within each group all criteria must match");
+                for (n, g) in v.alternatives.iter_mut().enumerate() {
+                    ui.push_id(n, |ui| {
+                        ui.strong(format!("Group {}", n + 1));
+                        for &c in &v.columns {
+                            ui.horizontal(|ui| {
+                                ui.label(if c < grid::CUSTOM {
+                                    grid::HEADINGS[c]
+                                } else {
+                                    &v.custom[c - grid::CUSTOM].0
+                                });
+                                let input = g.entry(c).or_default();
+                                ui.add(
+                                    egui::TextEdit::singleline(input).char_limit(256).hint_text(
+                                        if matches!(c,0|2..=4|6|7|9..=12) {
+                                            ">=100 or <20"
+                                        } else {
+                                            "%contains% or =exact"
+                                        },
+                                    ),
+                                );
+                                if c == 9 {
+                                    if ui.button("Express").clicked() {
+                                        *input = "=0".into()
+                                    }
+                                    if ui.button("Recoverable").clicked() {
+                                        *input = "=1".into()
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+                if v.alternatives.len() < 8 && ui.button("+ OR group").clicked() {
+                    v.alternatives.push(Default::default())
+                }
+                if !v.alternatives.is_empty() && ui.button("Remove last group").clicked() {
+                    v.alternatives.pop();
+                }
+                ui.label("Apply filters this page. Search Queue scans and sorts all pages using the applied rules.");
                 if ui.button("Clear All").clicked() {
                     v.filters.clear();
+                    v.alternatives.clear();
                     query.clear()
                 }
                 caption = "Apply";
@@ -567,7 +704,10 @@ impl Session {
                             self.choose(&k);
                             close = true;
                         }
-                        for (button, rename) in [("Rename…", true), ("Copy…", false)] {
+                        if self.queue.is_some() && ui.button("Join columns").on_hover_text("Add these columns to the current view and keep its filters. Save as a new view to persist.").clicked(){
+ match self.grid.join_columns(&self.db.named[&k]){Ok(v)=>{self.grid=v;self.reset();self.load(0);close=true;},Err(e)=>self.status=e.to_string()}
+ }
+ for (button, rename) in [("Rename…", true), ("Copy…", false)] {
                             if ui.button(button).clicked() {
                                 follow = Some(Dialog::NameView {
                                     original: k.clone(),
@@ -879,6 +1019,12 @@ impl Session {
                 db.profile = Some((alias.trim().to_string(), auto, seconds));
                 self.dispatch(Job::WriteViews(self.host.clone(), db));
             }
+            Dialog::Preferences(auto, body, ext, zoom) => {
+                let mut db = self.db.clone();
+                db.viewer = Some((auto, body, ext));
+                db.zoom = Some(zoom);
+                self.dispatch(Job::WriteViews(self.host.clone(), db));
+            }
             Dialog::Unlock(input) => {
                 if !input.is_empty() && input == computer(&self.host) {
                     self.read_only = false;
@@ -926,6 +1072,9 @@ impl Session {
                     self.open(Some(queue), None, true);
                 }
             }
+            Dialog::EditSchema(rows) => self.dispatch(Job::PlanSchema(self.entries.clone(), rows)),
+            Dialog::Equalize(queues) => self.dispatch(Job::Equalize(queues)),
+            Dialog::ConfirmEqualize(r) => self.dispatch(Job::RunEqualize(r)),
             Dialog::Balance(destinations) => self.review(Action::Balance(destinations)),
             Dialog::Schema(rows) => {
                 let plans = rows
@@ -949,7 +1098,13 @@ impl Session {
             Dialog::SaveView(name) => {
                 if let Some(q) = &self.queue {
                     let mut db = self.db.clone();
-                    db.named.insert(name.trim().into(), self.grid.clone());
+                    db.named.insert(
+                        name.trim().into(),
+                        View {
+                            viewer: Some((self.auto_view, self.view, self.ext_view)),
+                            ..self.grid.clone()
+                        },
+                    );
                     db.chosen.insert(q.format.clone(), name.trim().into());
                     self.dispatch(Job::WriteViews(self.host.clone(), db));
                 }

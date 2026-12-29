@@ -16,6 +16,10 @@ use std::collections::BTreeMap;
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Library {
     #[serde(default)]
+    viewer: Option<(bool, usize, usize)>,
+    #[serde(default)]
+    zoom: Option<u16>,
+    #[serde(default)]
     profile: Option<(String, bool, u64)>,
     #[serde(default)]
     appearance: Option<(bool, bool, bool)>,
@@ -31,9 +35,14 @@ struct Library {
 }
 impl Library {
     fn validate(&self) -> msmq_core::Result<()> {
-        if self.profile.as_ref().is_some_and(|(name, _, seconds)| {
-            name.len() > 64 || name.chars().any(char::is_control) || !(1..=3600).contains(seconds)
-        }) || self.favorites.len() > 4096
+        if self.viewer.is_some_and(|(_, b, x)| b > 10 || x > 8)
+            || self.zoom.is_some_and(|v| !(75..=200).contains(&v))
+            || self.profile.as_ref().is_some_and(|(name, _, seconds)| {
+                name.len() > 64
+                    || name.chars().any(char::is_control)
+                    || !(1..=3600).contains(seconds)
+            })
+            || self.favorites.len() > 4096
         {
             return Err(msmq_core::Error::Refused("Invalid connection profile"));
         }
@@ -52,7 +61,7 @@ impl Library {
                 name.trim().is_empty()
                     || name.len() > 80
                     || pattern.trim().is_empty()
-                    || pattern.len() > 256
+                    || pattern.len() > 4096
             })
         {
             return Err(msmq_core::Error::Refused(
@@ -163,6 +172,10 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    Preferences(bool, usize, usize, u16),
+    Equalize(Vec<Queue>),
+    ConfirmEqualize(msmq_core::equalize::Review),
+    EditSchema(Vec<msmq_core::archive::QueueDefinition>),
     Profile(String, bool, u64),
     Unlock(String),
     Monitor,
@@ -267,6 +280,7 @@ struct Session {
     values: Vec<Vec<String>>,
     grid: View,
     db: Library,
+    last_zoom: Option<u16>,
     initializing: bool,
     reload_after_refresh: bool,
     last_load: Instant,
@@ -325,6 +339,7 @@ impl Session {
             filter: String::new(),
             grid: View::default(),
             db: Library::default(),
+            last_zoom: None,
             initializing: connect,
             reload_after_refresh: false,
             last_load: Instant::now(),
@@ -369,13 +384,14 @@ impl Session {
                 Job::Refresh(..) | Job::Inspect(_) | Job::Page(..) | Job::Diagnostics(..)
             );
             self.monitor.total = match &job {
+                Job::RunEqualize(r) => r.total(),
                 Job::Apply(plan) => plan.progress_total(),
                 _ => 0,
             };
             self.monitor.operation = activity(&job).map(|(name, q)| format!("{name} · {q}"));
             self.bulk = matches!(
                 job,
-                Job::Backup(_) | Job::RestoreBackup(_) | Job::Protected(_)
+                Job::RunEqualize(_) | Job::Backup(_) | Job::RestoreBackup(_) | Job::Protected(_)
             ) || matches!(&job, Job::Apply(plan) if plan.can_cancel());
             self.busy = self.worker.send(job, self.read_only);
             if !self.busy {
@@ -435,6 +451,8 @@ impl Session {
                 self.monitor.changed = true;
             }
             match reply {
+                Ok(Update::Equalize(r)) => self.dialog = Some(Dialog::ConfirmEqualize(r)),
+                Ok(Update::EditSchema(rows)) => self.dialog = Some(Dialog::EditSchema(rows)),
                 Ok(Update::Report(body)) => self.dialog = Some(Dialog::Report(body)),
                 Ok(Update::OperationError(message)) => {
                     self.status = message.clone();
@@ -713,15 +731,23 @@ impl Session {
             .and_then(|k| self.db.named.get(k))
             .cloned()
             .unwrap_or_default();
+        self.restore_viewer();
         self.filter.clear();
         self.reset();
+    }
+    fn restore_viewer(&mut self) {
+        (self.auto_view, self.view, self.ext_view) =
+            self.grid.viewer.or(self.db.viewer).unwrap_or((true, 1, 6));
     }
     fn remember(&mut self) {
         self.tabs[self.tab] = Location {
             queue: self.queue.clone(),
             group: self.group.clone(),
             page: self.page,
-            grid: self.grid.clone(),
+            grid: View {
+                viewer: Some((self.auto_view, self.view, self.ext_view)),
+                ..self.grid.clone()
+            },
             filter: self.filter.clone(),
         };
     }
@@ -741,6 +767,7 @@ impl Session {
         self.queue = loc.queue;
         self.group = loc.group;
         self.grid = loc.grid;
+        self.restore_viewer();
         self.filter = loc.filter;
         self.load(loc.page);
     }

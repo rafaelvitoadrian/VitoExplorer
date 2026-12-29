@@ -254,7 +254,7 @@ impl Session {
                 self.dispatch(Job::ExportSchema(self.filtered_queues()));
             }
             if item(ui, "Apply Schema Set…", "", !self.read_only) {
-                self.dispatch(Job::ReviewSchema(self.entries.clone()));
+                self.dispatch(Job::ReviewSchema);
             }
         }
         if item(
@@ -290,9 +290,12 @@ impl Session {
     }
     pub fn message_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(210.);
+        if item(ui, "Equalize Queue Counts…", "", self.can_write()) {
+            self.dialog = Some(Dialog::Equalize(vec![self.queue.clone().unwrap()]));
+        }
         if item(
             ui,
-            "Load Balance…",
+            "Distribute Selection…",
             "",
             self.can_write() && !self.selected.is_empty(),
         ) {

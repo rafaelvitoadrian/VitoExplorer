@@ -681,3 +681,42 @@ fn verified_backup_blocks_replacement_then_recovers_purged_message() {
     );
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn transactional_equalize_counts_and_refuse_stale() {
+    use msmq_core::{bulk::Progress, equalize};
+    let _com = mq::Apartment::enter().unwrap();
+    let a = Fixture::new(true);
+    let b = Fixture::new(true);
+    let c = Fixture::new(true);
+    let plan = || equalize::review(&Windows, vec![a.0.clone(), b.0.clone(), c.0.clone()]).unwrap();
+    let send = |i: u8| {
+        a.run(
+            vec![],
+            Action::Send(Message {
+                body: vec![i],
+                ..Default::default()
+            }),
+        )
+    };
+    for i in 1..6 {
+        send(i);
+    }
+    let stale = plan();
+    send(6);
+    let p = Progress::default();
+    assert!(equalize::apply(&Windows, stale, false, &p).is_err());
+    assert_eq!(a.rows().len(), 6);
+    equalize::apply(&Windows, plan(), false, &p).unwrap();
+    let mut bytes = vec![];
+    for f in [&a, &b, &c] {
+        let rows = f.rows();
+        assert_eq!(rows.len(), 2);
+        for h in rows {
+            bytes.extend(Windows.read(&f.0, &h).unwrap().body)
+        }
+    }
+    bytes.sort();
+    assert_eq!(bytes, [1, 2, 3, 4, 5, 6]);
+}

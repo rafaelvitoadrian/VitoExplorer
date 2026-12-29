@@ -119,6 +119,10 @@ impl App {
                     }
                     ui.separator();
                     s.view_menu(ui);
+                    if item(ui, "Preferences…", "", true) {
+                        let (a, b, x) = s.db.viewer.unwrap_or((true, 1, 6));
+                        s.dialog = Some(Dialog::Preferences(a, b, x, s.db.zoom.unwrap_or(100)));
+                    }
                     ui.separator();
                     let mut daylight = light();
                     if ui.checkbox(&mut daylight, "Light theme").changed() {
@@ -311,11 +315,19 @@ impl App {
         }
         if let Some(i) = change {
             self.active = i;
+            self.sessions[i].last_zoom = None;
             self.sessions[i].rebuild = true;
         }
     }
     pub(super) fn draw(&mut self, ctx: &egui::Context) {
         ctx.request_repaint_after(Duration::from_secs(1));
+        let zoom = self.sessions[self.active].db.zoom;
+        if let Some(z) = zoom
+            && self.sessions[self.active].last_zoom != Some(z)
+        {
+            ctx.set_zoom_factor(z as f32 / 100.);
+            self.sessions[self.active].last_zoom = zoom;
+        }
         let scale = ctx.pixels_per_point();
         self.bounds = ctx.input(|i| {
             i.viewport()
@@ -749,23 +761,22 @@ impl Session {
         }
     }
     pub(super) fn filtered_queues(&self) -> Vec<Entry> {
-        let mut rows: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|e| {
-                self.group.as_deref().is_none_or(|group| {
-                    if let Some(folder) = group.strip_prefix("Folder:") {
-                        self.db
-                            .folders
-                            .get(folder)
-                            .is_some_and(|pattern| grid::matches(&e.queue.name, pattern, None))
-                    } else {
-                        e.group == group
-                    }
-                }) && grid::matches(&e.queue.name, &self.queue_filter, None)
-            })
-            .cloned()
-            .collect();
+        let mut rows: Vec<_> =
+            self.entries
+                .iter()
+                .filter(|e| {
+                    self.group.as_deref().is_none_or(|group| {
+                        if let Some(folder) = group.strip_prefix("Folder:") {
+                            self.db.folders.get(folder).is_some_and(|pattern| {
+                                grid::folder(&e.queue.name, e.group, pattern)
+                            })
+                        } else {
+                            e.group == group
+                        }
+                    }) && grid::matches(&e.queue.name, &self.queue_filter, None)
+                })
+                .cloned()
+                .collect();
         if let Some((c, desc)) = self.queue_sort {
             match c {
                 0 => rows.sort_by_cached_key(|e| e.queue.name.to_lowercase()),

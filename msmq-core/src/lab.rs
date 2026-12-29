@@ -279,6 +279,9 @@ impl Lab {
     }
 }
 impl Backend for Lab {
+    fn first(&self, q: &Queue, n: usize) -> Result<Vec<Header>> {
+        self.page(q, 0, n)
+    }
     type Tx = Transaction;
     fn begin(&self) -> Result<Transaction> {
         Ok(Transaction::default())

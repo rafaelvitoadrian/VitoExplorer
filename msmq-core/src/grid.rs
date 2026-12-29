@@ -27,6 +27,10 @@ pub struct View {
     pub columns: Vec<usize>,
     pub filters: BTreeMap<usize, String>,
     pub any: bool,
+    #[serde(default)]
+    pub alternatives: Vec<BTreeMap<usize, String>>,
+    #[serde(default)]
+    pub viewer: Option<(bool, usize, usize)>,
     pub sort: Option<(usize, bool)>,
     pub custom: Vec<(String, String)>,
     pub limit: usize,
@@ -44,6 +48,8 @@ impl Default for View {
             columns: (0..6).collect(),
             filters: BTreeMap::new(),
             any: false,
+            alternatives: vec![],
+            viewer: None,
             sort: None,
             custom: vec![],
             limit: 500,
@@ -182,7 +188,13 @@ pub fn matches(value: &str, pattern: &str, n: Option<u64>) -> bool {
 impl View {
     pub fn validate(&self) -> Result<()> {
         let end = CUSTOM + self.custom.len();
-        if self.custom.len() > 6
+        if self.alternatives.len() > 8
+            || self
+                .alternatives
+                .iter()
+                .any(|g| g.iter().any(|(k, v)| *k >= end || v.len() > 256))
+            || self.viewer.is_some_and(|(_, b, x)| b > 10 || x > 8)
+            || self.custom.len() > 6
             || self.group.is_some_and(|c| c >= end)
             || self.columns.is_empty()
             || self.columns.len() > end
@@ -210,6 +222,30 @@ impl View {
         }
         Ok(())
     }
+    pub fn join_columns(&self, other: &View) -> Result<View> {
+        let mut merged = self.clone();
+        for &c in &other.columns {
+            let k = if c < CUSTOM {
+                c
+            } else {
+                let value = &other.custom[c - CUSTOM];
+                CUSTOM
+                    + merged
+                        .custom
+                        .iter()
+                        .position(|v| v == value)
+                        .unwrap_or_else(|| {
+                            merged.custom.push(value.clone());
+                            merged.custom.len() - 1
+                        })
+            };
+            if !merged.columns.contains(&k) {
+                merged.columns.push(k);
+            }
+        }
+        merged.validate()?;
+        Ok(merged)
+    }
     pub fn name(&self, c: usize) -> &str {
         if c < CUSTOM {
             HEADINGS[c]
@@ -223,6 +259,19 @@ impl View {
                 .into_iter()
                 .any(|c| matches(&cell(h, index, c, extras), query, None))
             && !extras.iter().any(|v| matches(v, query, None))
+        {
+            return false;
+        }
+        if self
+            .alternatives
+            .iter()
+            .any(|g| g.values().any(|s| !s.is_empty()))
+            && !self.alternatives.iter().any(|g| {
+                g.values().any(|s| !s.is_empty())
+                    && g.iter().all(|(&c, p)| {
+                        p.is_empty() || matches(&cell(h, index, c, extras), p, number(h, index, c))
+                    })
+            })
         {
             return false;
         }
@@ -308,4 +357,64 @@ mod tests {
         assert!(v.validate().is_err());
         assert_eq!(timestamp(0), "01.01.1970 00:00:00")
     }
+}
+
+pub fn folder(path: &str, kind: &str, pattern: &str) -> bool {
+    let mut include = false;
+    let mut has_includes = false;
+    let mut excluded = false;
+    for rule in pattern.split('|').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(name) = rule.strip_prefix('+') {
+            if path.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            has_includes = true;
+            continue;
+        }
+        let (exclude, s) = rule.strip_prefix('!').map_or((false, rule), |s| (true, s));
+        let hit = if let Some(group) = s.strip_prefix('@') {
+            group.eq_ignore_ascii_case(kind)
+        } else {
+            matches(path, s, None)
+        };
+        if exclude {
+            excluded |= hit
+        } else {
+            has_includes = true;
+            include |= hit
+        }
+    }
+    !excluded && (include || !has_includes)
+}
+
+#[test]
+fn group_and_view_rules() {
+    assert!(folder("a", "Private", "@Private|!b"));
+    assert!(!folder("b", "Private", "@Private|!b"));
+    assert!(folder("b", "Journal", "@Private|!b|+b"));
+    let mut v = View {
+        alternatives: vec![
+            BTreeMap::from([(1, "a".to_owned()), (2, ">5".into())]),
+            BTreeMap::from([(1, "=z".into())]),
+        ],
+        ..Default::default()
+    };
+    let mut h = Header {
+        label: "a".into(),
+        ..Default::default()
+    };
+    assert!(!v.includes(&h, 0, &[], ""));
+    h.size = 7;
+    assert!(v.includes(&h, 0, &[], ""));
+    h.label = "z".into();
+    h.size = 0;
+    assert!(v.includes(&h, 0, &[], ""));
+    v.columns.push(9);
+    assert!(
+        View::default()
+            .join_columns(&v)
+            .unwrap()
+            .columns
+            .contains(&9)
+    );
 }

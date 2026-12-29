@@ -24,6 +24,9 @@ pub struct Entry {
     pub error: String,
 }
 pub enum Job {
+    Equalize(Vec<Queue>),
+    RunEqualize(msmq_core::equalize::Review),
+    PlanSchema(Vec<Entry>, Vec<msmq_core::archive::QueueDefinition>),
     Scenarios,
     Report(String),
     Protected(Plan),
@@ -53,7 +56,7 @@ pub enum Job {
     SetOutgoing(Queue, mq::OutgoingStatus, bool),
     RestoreBackup(Queue),
     ExportSchema(Vec<Entry>),
-    ReviewSchema(Vec<Entry>),
+    ReviewSchema,
     ApplySchema(Vec<SchemaChange>),
     Import(Queue, Format, Option<Vec<std::path::PathBuf>>),
     ReadViews(String),
@@ -82,6 +85,8 @@ pub struct SearchResults {
     pub cancelled: bool,
 }
 pub enum Update {
+    Equalize(msmq_core::equalize::Review),
+    EditSchema(Vec<msmq_core::archive::QueueDefinition>),
     Report(String),
     OperationError(String),
     Private(Box<msmq_core::admin::Snapshot>),
@@ -348,6 +353,7 @@ pub(super) fn activity(job: &Job) -> Option<(&'static str, &str)> {
         Job::Private(r) if r.writes() => ("private admin", &r.host),
         Job::Create(path, _) => ("create", path),
         Job::SetOutgoing(q, ..) => ("outgoing", &q.name),
+        Job::RunEqualize(r) => ("equalize", r.host()),
         Job::ApplySchema(_) => ("schema", "local"),
         _ => return None,
     })
@@ -356,6 +362,20 @@ fn audit(info: &(&str, String), result: &str) {
     use std::io::Write;
     if let Ok(folder) = view_path(".") {
         let path = folder.with_file_name("operations.jsonl");
+        static AUDIT: Mutex<()> = Mutex::new(());
+        let Ok(_guard) = AUDIT.lock() else { return };
+        if path.metadata().is_ok_and(|m| m.len() >= 4 * 1024 * 1024) {
+            for i in (1..=3).rev() {
+                let prev = if i == 1 {
+                    path.clone()
+                } else {
+                    path.with_extension(format!("jsonl.{}", i - 1))
+                };
+                if prev.exists() {
+                    let _ = std::fs::rename(prev, path.with_extension(format!("jsonl.{i}")));
+                }
+            }
+        }
         let event = serde_json::json!({"time":grid::clock(),"action":info.0,"queue_or_host":info.1,"result":result});
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -502,7 +522,7 @@ fn process(
             archive::save(&path, &Data::Schema(definitions))?;
             Update::Notice(format!("Exported {count} queue definitions"))
         }
-        Job::ReviewSchema(entries) => {
+        Job::ReviewSchema => {
             if read_only {
                 return Err(Error::Refused("Read-only connection"));
             }
@@ -512,6 +532,13 @@ fn process(
             let Data::Schema(definitions) = archive::load(&path)? else {
                 return Err(Error::Refused("Select a VE multi-queue schema"));
             };
+            Update::EditSchema(definitions)
+        }
+        Job::PlanSchema(entries, definitions) => {
+            if read_only {
+                return Err(Error::Refused("Read-only connection"));
+            }
+            archive::validate_schema(&definitions)?;
             let mut rows = Vec::new();
             for definition in definitions {
                 let found = entries.iter().find(|entry| {
@@ -524,6 +551,10 @@ fn process(
                             }
                         && short(&entry.queue).eq_ignore_ascii_case(&definition.name)
                 });
+                let diff = found
+                    .and_then(|entry| b.settings(&entry.queue).ok())
+                    .map(|old| format!("Current {old:?}\nProposed {:?}\n", definition.settings))
+                    .unwrap_or_default();
                 let result = match found {
                     None => {
                         let path = mq::path(".", &definition.name, definition.private)?;
@@ -567,7 +598,7 @@ fn process(
                 };
                 rows.push(SchemaRow {
                     queue: definition.name,
-                    detail,
+                    detail: format!("{diff}{detail}"),
                     plan,
                     selected: false,
                 });
@@ -826,7 +857,7 @@ fn process(
             Update::Changed(format!("Dibuat {path}"))
         }
         other => {
-            if matches!(other, Job::Apply(_)) {
+            if matches!(other, Job::Apply(_) | Job::RunEqualize(_)) {
                 pages.cursor = None;
             }
             return common(&b, other, progress, read_only);
@@ -970,6 +1001,13 @@ fn common(
 ) -> msmq_core::Result<Update> {
     use msmq_core::Error;
     Ok(match job {
+        Job::Equalize(queues) if !read_only => {
+            Update::Equalize(msmq_core::equalize::review(b, queues)?)
+        }
+        Job::RunEqualize(r) => {
+            msmq_core::equalize::apply(b, r, read_only, progress)?;
+            Update::Changed("Rebalanced. Refresh each queue to verify.".into())
+        }
         Job::Diagnostics(q, size) => {
             let mut report = format!("{}\n{}\n", q.name, q.format);
             let mut line = |label: &str, res: mq::Result<String>| {
