@@ -75,7 +75,7 @@ impl Monitor {
         }
         self.samples.push_back((Instant::now(), messages, bytes));
     }
-    fn summary(&self) -> String {
+    pub(super) fn summary(&self) -> String {
         let Some(&(at, n, bytes)) = self.samples.back() else {
             return "Waiting for a queue refresh".into();
         };

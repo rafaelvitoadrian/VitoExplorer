@@ -5,6 +5,7 @@ use msmq_core::lab::{Fault, HOSTS};
 impl App {
     pub(super) fn new(ctx: &egui::Context, smoke: bool) -> Self {
         Self {
+            branch_input: String::new(),
             show_servers: true,
             show_body: true,
             connect: false,
@@ -29,8 +30,10 @@ impl App {
         let hosts = self
             .sessions
             .iter()
-            .map(|s| s.host.clone())
+            .map(Session::snapshot_server)
             .collect::<Vec<_>>();
+        let mut dashboard = false;
+        let mut scan = false;
         let s = &mut self.sessions[self.active];
         let ready = !s.busy && s.dialog.is_none();
         let press = |k| ui.input(|i| i.key_pressed(k) && i.modifiers.ctrl);
@@ -75,7 +78,19 @@ impl App {
                         s.dispatch(Job::LoadProject);
                     }
                     if item(ui, "Save Project…", "", !lab_mode()) {
-                        s.dispatch(Job::SaveProject(hosts));
+                        s.dispatch(Job::SaveProject(hosts.clone()));
+                    }
+                    if !lab_mode() && s.host == "." {
+                        if item(ui, "Set Startup Project", "", true) {
+                            let mut db = s.db.clone();
+                            db.startup = hosts;
+                            s.dispatch(Job::WriteViews(s.host.clone(), db));
+                        }
+                        if item(ui, "Forget Startup Project", "", !s.db.startup.is_empty()) {
+                            let mut db = s.db.clone();
+                            db.startup.clear();
+                            s.dispatch(Job::WriteViews(s.host.clone(), db));
+                        }
                     }
                     if item(ui, "New Window", "Ctrl+N", true) {
                         self.new_window = true
@@ -144,7 +159,15 @@ impl App {
                         ui.close();
                     }
                 });
-                ui.menu_button("Tools", |ui| s.tools_menu(ui));
+                ui.menu_button("Tools", |ui| {
+                    if item(ui, "Server Dashboard…", "", true) {
+                        dashboard = true;
+                    }
+                    if item(ui, "Search Servers / Duplicates…", "", true) {
+                        scan = true;
+                    }
+                    s.tools_menu(ui)
+                });
                 ui.menu_button("Help", |ui| {
                     ui.hyperlink_to(
                         "Check for updates…",
@@ -156,6 +179,42 @@ impl App {
                 });
             });
         });
+        if dashboard {
+            let text = self
+                .sessions
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{} · {} · {}\n{}\n{}",
+                        computer(&s.host),
+                        if s.dormant {
+                            "not connected"
+                        } else if s.read_only {
+                            "read-only"
+                        } else {
+                            "writable"
+                        },
+                        s.branch,
+                        s.monitor.summary(),
+                        s.diagnostics
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            self.sessions[self.active].dialog = Some(Dialog::Report(text));
+        }
+        if scan {
+            let queues = self
+                .sessions
+                .iter()
+                .filter(|s| !s.dormant)
+                .flat_map(|s| s.entries.iter())
+                .filter(|e| matches!(e.group, "Private" | "Public" | "Journal" | "System"))
+                .map(|e| e.queue.clone())
+                .collect();
+            self.sessions[self.active].dialog =
+                Some(Dialog::Scan(queues, vec![], String::new(), false));
+        }
     }
     fn connect_dialog(&mut self, ctx: &egui::Context) {
         if !self.connect {
@@ -188,6 +247,7 @@ impl App {
                             self.sessions.push(Session::new(ctx, name.into(), true));
                             self.sessions.len() - 1
                         });
+                    self.sessions[self.active].wake();
                     self.sessions[self.active].rebuild = true;
                     self.host.clear();
                     self.connect = false;
@@ -197,6 +257,15 @@ impl App {
         });
     }
     fn servers(&mut self, ui: &mut Ui) {
+        if !lab_mode()
+            && !self.sessions[self.active].busy
+            && self.sessions[self.active].dialog.is_none()
+        {
+            egui::ScrollArea::vertical()
+                .id_salt("groups")
+                .max_height(240.)
+                .show(ui, |ui| self.organize(ui));
+        }
         let mut change = None;
         let mut remove = None;
         let active = self.active;
@@ -315,6 +384,7 @@ impl App {
         }
         if let Some(i) = change {
             self.active = i;
+            self.sessions[i].wake();
             self.sessions[i].last_zoom = None;
             self.sessions[i].rebuild = true;
         }
@@ -366,19 +436,8 @@ impl App {
             self.sessions[self.active].rebuild = true;
             apply_theme(ctx, light);
         }
-        if let Some(hosts) = self.sessions[self.active].project.take() {
-            for host in hosts {
-                if self.sessions.len() >= 32 {
-                    break;
-                }
-                if !self
-                    .sessions
-                    .iter()
-                    .any(|s| s.host.eq_ignore_ascii_case(&host))
-                {
-                    self.sessions.push(Session::new(ctx, host, true));
-                }
-            }
+        if let Some(hosts) = self.sessions.iter_mut().find_map(|s| s.project.take()) {
+            self.merge_project(ctx, hosts);
         }
         egui::TopBottomPanel::top("menu")
             .frame(egui::Frame::NONE.fill(look::base()).inner_margin(2))

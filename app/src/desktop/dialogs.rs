@@ -92,6 +92,32 @@ impl Session {
                 }
                 caption = "Save preferences";
             }
+            Dialog::Scan(queues, selected, query, dup) => {
+                ui.heading("Search across servers");
+                ui.label("Peek selected queues only. Maximum 100,000 messages. Pause producers for consistent results.");
+                ui.checkbox(dup, "Find identical bodies and extensions");
+                if *dup {
+                    ui.label("Reads message contents (256 MiB total). Matching bytes do not imply business duplicates.");
+                } else {
+                    ui.label("Label, message ID or correlation ID");
+                    ui.add(egui::TextEdit::singleline(query).char_limit(256));
+                }
+                for q in queues.iter() {
+                    let mut enabled = selected.contains(q);
+                    if ui
+                        .checkbox(&mut enabled, format!("{} · {}", q.host, q.name))
+                        .changed()
+                    {
+                        if enabled {
+                            selected.push(q.clone())
+                        } else {
+                            selected.retain(|s| s != q)
+                        }
+                    }
+                }
+                proceed = (1..=32).contains(&selected.len()) && (*dup || !query.trim().is_empty());
+                caption = "Scan selected queues";
+            }
             Dialog::Profile(alias, auto, seconds) => {
                 ui.heading("Connection Profile");
                 ui.strong(computer(&self.host));
@@ -841,6 +867,7 @@ impl Session {
                 keep,
                 priority,
                 recoverable,
+                correlation,
                 app_specific,
                 body_type,
             } => {
@@ -874,6 +901,10 @@ impl Session {
                     ui.label("Body type");
                     ui.add(egui::DragValue::new(body_type));
                 });
+                ui.label("Correlation ID · 40 hexadecimal digits");
+                ui.text_edit_singleline(correlation);
+                proceed =
+                    correlation.len() == 40 && correlation.bytes().all(|b| b.is_ascii_hexdigit());
                 body.show(ui, label);
                 let replace =
                     self.host == "." && self.tx == Some(true) && self.destination == self.queue;
@@ -1014,6 +1045,9 @@ impl Session {
             return;
         }
         match dialog {
+            Dialog::Scan(_, queues, query, duplicates) => {
+                self.dispatch(Job::Scan(queues, query, duplicates))
+            }
             Dialog::Profile(alias, auto, seconds) => {
                 let mut db = self.db.clone();
                 db.profile = Some((alias.trim().to_string(), auto, seconds));
@@ -1160,6 +1194,7 @@ impl Session {
                         body: EditBody::new(text),
                         priority: p.msg.header.priority,
                         recoverable: p.msg.header.delivery == 1,
+                        correlation: grid::hex(&p.msg.header.correlation),
                         app_specific: p.msg.header.app_specific,
                         body_type: p.msg.header.body_type,
                         keep: true,
@@ -1176,6 +1211,7 @@ impl Session {
                 keep,
                 priority,
                 recoverable,
+                correlation,
                 app_specific,
                 body_type,
             } => {
@@ -1186,6 +1222,14 @@ impl Session {
                     msg.header.label = label;
                     msg.header.priority = priority;
                     msg.header.delivery = recoverable.into();
+                    if correlation.len() != 40
+                        || !correlation.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        return;
+                    }
+                    for (i, b) in msg.header.correlation.iter_mut().enumerate() {
+                        *b = u8::from_str_radix(&correlation[i * 2..i * 2 + 2], 16).unwrap();
+                    }
                     msg.header.app_specific = app_specific;
                     msg.header.body_type = body_type;
                     msg.body = encoding.encode(&body.join());

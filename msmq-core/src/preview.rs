@@ -129,11 +129,12 @@ fn formats(body: &[u8], props: String) -> Vec<(&'static str, String)> {
     let binary = if crate::likely_nrbf(body) {
         let field = |start| i32::from_le_bytes(body[start..start + 4].try_into().unwrap());
         format!(
-            "Possible NRBF SerializedStreamHeader\nRoot ID        {}\nHeader ID      {}\nMajor version  {}\nMinor version  {}\n\nOnly the 17-byte header was read. No .NET types were loaded.",
+            "Possible NRBF SerializedStreamHeader\nRoot ID        {}\nHeader ID      {}\nMajor version  {}\nMinor version  {}\n\nStructural preview only. No .NET types loaded.{}",
             field(1),
             field(5),
             field(9),
-            field(13)
+            field(13),
+            crate::nrbf::outline(&body[17..])
         )
     } else {
         "No NRBF stream header detected.".into()

@@ -152,6 +152,7 @@ fn docked_table_and_body_render_at_minimum_size() {
         ..Default::default()
     })));
     let mut app = App {
+        branch_input: String::new(),
         new_window: false,
         bounds: None,
         released: None,
@@ -244,11 +245,16 @@ fn dialog_gallery_renders_and_escape_cancels() {
             delay: 100,
             clipboard: false,
         },
+        Dialog::Preferences(true, 1, 6, 100),
+        Dialog::Scan(vec![], vec![], String::new(), false),
+        Dialog::EditSchema(vec![]),
+        Dialog::Equalize(vec![]),
         Dialog::Edit {
             label: "Sample".into(),
             body: dialogs::EditBody::new("test"),
             priority: 3,
             recoverable: true,
+            correlation: "00".repeat(20),
             app_specific: 0,
             body_type: 0,
             keep: true,

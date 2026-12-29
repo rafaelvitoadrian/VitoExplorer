@@ -24,6 +24,7 @@ pub struct Entry {
     pub error: String,
 }
 pub enum Job {
+    Scan(Vec<Queue>, String, bool),
     Equalize(Vec<Queue>),
     RunEqualize(msmq_core::equalize::Review),
     PlanSchema(Vec<Entry>, Vec<msmq_core::archive::QueueDefinition>),
@@ -62,7 +63,7 @@ pub enum Job {
     ReadViews(String),
     WriteViews(String, Library),
     LoadProject,
-    SaveProject(Vec<String>),
+    SaveProject(Vec<project::Server>),
 }
 pub struct SchemaRow {
     pub queue: String,
@@ -92,7 +93,7 @@ pub enum Update {
     Private(Box<msmq_core::admin::Snapshot>),
     PrivateChanged(String),
     Schema(Vec<SchemaRow>),
-    Project(Vec<String>),
+    Project(Vec<project::Server>),
     Opened(Entry, String, bool),
     Outgoing(Queue, mq::OutgoingStatus),
     Search(SearchResults),
@@ -444,17 +445,7 @@ fn process(
             else {
                 return Ok(Update::Notice("Cancelled".into()));
             };
-            let mut hosts: Vec<String> = serde_json::from_slice(&exchange::read(&file, 65536)?)
-                .map_err(|_| Error::Refused("Invalid project"))?;
-            if hosts.len() > 32
-                || hosts
-                    .iter()
-                    .any(|host| host.len() > 253 || mq::path(host, "validate", true).is_err())
-            {
-                return Err(Error::Refused("Invalid project host list"));
-            }
-            hosts.sort_by_cached_key(|host| host.to_ascii_lowercase());
-            hosts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            let hosts = project::parse(&exchange::read(&file, 2 * 1024 * 1024)?)?;
             Update::Project(hosts)
         }
         Job::SaveProject(hosts) => {
@@ -466,6 +457,7 @@ fn process(
             };
             let bytes = serde_json::to_vec_pretty(&hosts)
                 .map_err(|_| Error::Refused("Could not encode project"))?;
+            project::parse(&bytes)?;
             exchange::write(&file, &bytes)?;
             Update::Notice(format!("Saved {}", file.display()))
         }
@@ -1001,6 +993,9 @@ fn common(
 ) -> msmq_core::Result<Update> {
     use msmq_core::Error;
     Ok(match job {
+        Job::Scan(qs, query, duplicates) => Update::Report(msmq_core::inspect::scan(
+            b, &qs, &query, duplicates, progress,
+        )?),
         Job::Equalize(queues) if !read_only => {
             Update::Equalize(msmq_core::equalize::review(b, queues)?)
         }

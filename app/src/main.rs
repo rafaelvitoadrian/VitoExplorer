@@ -18,11 +18,41 @@ fn main() -> eframe::Result<()> {
         core::w,
     };
 
-    if std::env::args_os().any(|a| a == "--lab-check") {
-        let results = msmq_core::scenarios::run_all();
-        let ok = !results.is_empty() && results.iter().all(|line| line.starts_with("PASS"));
-        println!("{}", results.join("\n"));
-        std::process::exit(if ok { 0 } else { 1 });
+    if std::env::args_os().any(|a| a == "--lab-check" || a == "--lab-soak") {
+        let soak = std::env::args_os().any(|a| a == "--lab-soak");
+        let duration = if soak {
+            let Some(seconds) = std::env::args()
+                .skip_while(|x| x != "--lab-soak")
+                .nth(1)
+                .and_then(|x| x.parse::<u64>().ok())
+                .filter(|x| (1..=86400).contains(x))
+            else {
+                std::process::exit(2)
+            };
+            std::time::Duration::from_secs(seconds)
+        } else {
+            std::time::Duration::ZERO
+        };
+        let start = std::time::Instant::now();
+        let mut rounds = 0;
+        loop {
+            let results = msmq_core::scenarios::run_all();
+            let ok = results.len() == 20 && results.iter().all(|line| line.starts_with("PASS"));
+            rounds += 1;
+            if !soak || !ok {
+                println!("{}", results.join("\n"));
+            }
+            if !ok {
+                std::process::exit(1)
+            }
+            if start.elapsed() >= duration {
+                break;
+            }
+        }
+        if soak {
+            println!("Completed {rounds} isolated lab rounds");
+        }
+        std::process::exit(0)
     }
     if std::env::args_os().any(|arg| arg == "--remote-lab") {
         desktop::enable_lab();

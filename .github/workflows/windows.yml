@@ -5,6 +5,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      lab_seconds:
+        type: number
+        default: 60
+        description: Isolated lab duration in seconds (10 to 1200)
 permissions:
   contents: read
 jobs:
@@ -52,9 +57,17 @@ jobs:
           $check = Start-Process $exe -ArgumentList '--lab-check' -RedirectStandardOutput 'lab-check.txt' -Wait -PassThru
           $results = Get-Content 'lab-check.txt'
           $results | Write-Host
-          if ($check.ExitCode -ne 0 -or @($results | Where-Object { $_ -like 'PASS*' }).Count -ne 18) { throw "Incomplete lab scenarios" }
+          if ($check.ExitCode -ne 0 -or @($results | Where-Object { $_ -like 'PASS*' }).Count -ne 20) { throw "Incomplete lab scenarios" }
           $app = Start-Process $exe -ArgumentList '--remote-lab','--smoke-test' -WorkingDirectory (Split-Path $exe) -PassThru
           if (!$app.WaitForExit(60000) -or $app.ExitCode -ne 0) { throw "Remote lab smoke test failed" }
+      - name: Sample memory and handles during repeated isolated simulations
+        shell: pwsh
+        env:
+          LAB_SECONDS: ${{ inputs.lab_seconds || 10 }}
+        run: |
+          $seconds = [int]$env:LAB_SECONDS
+          if ($seconds -lt 10 -or $seconds -gt 1200) { throw "Choose 10 to 1200 seconds" }
+          ./scripts/Lab-Soak.ps1 -Executable dist/VitoExplorer.exe -Seconds $seconds
       - name: Enable MSMQ on the disposable runner
         shell: powershell
         run: |
@@ -106,4 +119,4 @@ jobs:
         run: |
           $exe = 'dist\VitoExplorer.exe'
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
-          gh release create $env:GITHUB_REF_NAME $exe --repo $env:GITHUB_REPOSITORY --verify-tag --title "VitoExplorer VE $env:GITHUB_REF_NAME" --notes "Portable Windows x64. Download and run VitoExplorer.exe directly. Use --remote-lab for two simulated hosts without MSMQ. Live connections require Windows MSMQ. SHA-256 $hash"
+          gh release create $env:GITHUB_REF_NAME $exe --repo $env:GITHUB_REPOSITORY --verify-tag --title "VitoExplorer VE $env:GITHUB_REF_NAME" --notes "Portable Windows x64. Download and run VitoExplorer.exe directly. Use --lab-check for 20 scenarios or --remote-lab for two simulated hosts. Live connections require Windows MSMQ. See docs/TEST-1.1.md and docs/PROMPT-1.1.md on main. Cross-host AD, SSH and MSDTC need validation on your network. SHA-256 $hash"

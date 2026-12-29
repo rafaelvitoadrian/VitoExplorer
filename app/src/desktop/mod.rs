@@ -5,6 +5,7 @@ mod look;
 mod messages;
 mod monitor;
 mod private;
+mod project;
 mod shell;
 mod windows;
 mod worker;
@@ -15,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Library {
+    #[serde(default)]
+    startup: Vec<project::Server>,
     #[serde(default)]
     viewer: Option<(bool, usize, usize)>,
     #[serde(default)]
@@ -35,6 +38,12 @@ struct Library {
 }
 impl Library {
     fn validate(&self) -> msmq_core::Result<()> {
+        if !self.startup.is_empty() {
+            project::parse(
+                &serde_json::to_vec(&self.startup)
+                    .map_err(|_| msmq_core::Error::Refused("Invalid startup project"))?,
+            )?;
+        }
         if self.viewer.is_some_and(|(_, b, x)| b > 10 || x > 8)
             || self.zoom.is_some_and(|v| !(75..=200).contains(&v))
             || self.profile.as_ref().is_some_and(|(name, _, seconds)| {
@@ -159,6 +168,7 @@ enum Pane {
     Inspector,
 }
 struct App {
+    branch_input: String,
     new_window: bool,
     bounds: Option<egui::Rect>,
     released: Option<windows::Released>,
@@ -172,6 +182,7 @@ struct App {
     smoke: bool,
 }
 enum Dialog {
+    Scan(Vec<Queue>, Vec<Queue>, String, bool),
     Preferences(bool, usize, usize, u16),
     Equalize(Vec<Queue>),
     ConfirmEqualize(msmq_core::equalize::Review),
@@ -235,6 +246,7 @@ enum Dialog {
         body: dialogs::EditBody,
         priority: u8,
         recoverable: bool,
+        correlation: String,
         app_specific: u32,
         body_type: u32,
         keep: bool,
@@ -258,7 +270,10 @@ struct Session {
     monitor: monitor::Monitor,
     drop_zones: Vec<(egui::Rect, Queue)>,
     other_destinations: Vec<Queue>,
-    project: Option<Vec<String>>,
+    project: Option<Vec<project::Server>>,
+    branch: String,
+    dormant: bool,
+    resume: Vec<String>,
     remote_modes: BTreeMap<String, bool>,
     fault: msmq_core::lab::Fault,
     named_queues: Vec<(String, bool)>,
@@ -320,6 +335,9 @@ impl Session {
             drop_zones: Vec::new(),
             other_destinations: Vec::new(),
             project: None,
+            branch: String::new(),
+            dormant: false,
+            resume: vec![],
             remote_modes: BTreeMap::new(),
             fault: Default::default(),
             named_queues: vec![],
@@ -391,7 +409,11 @@ impl Session {
             self.monitor.operation = activity(&job).map(|(name, q)| format!("{name} · {q}"));
             self.bulk = matches!(
                 job,
-                Job::RunEqualize(_) | Job::Backup(_) | Job::RestoreBackup(_) | Job::Protected(_)
+                Job::Scan(..)
+                    | Job::RunEqualize(_)
+                    | Job::Backup(_)
+                    | Job::RestoreBackup(_)
+                    | Job::Protected(_)
             ) || matches!(&job, Job::Apply(plan) if plan.can_cancel());
             self.busy = self.worker.send(job, self.read_only);
             if !self.busy {
@@ -400,6 +422,10 @@ impl Session {
         }
     }
     fn refresh(&mut self) {
+        if self.dormant {
+            self.wake();
+            return;
+        }
         self.last_refresh = Instant::now();
         self.dispatch(Job::Refresh(
             self.host.clone(),
@@ -427,6 +453,9 @@ impl Session {
         }
     }
     fn poll(&mut self) {
+        if self.dormant {
+            return;
+        }
         if self.busy
             && let Some(reply) = self.worker.receive()
         {
@@ -493,6 +522,12 @@ impl Session {
                 }
                 Err(e) => {
                     self.edit_after = false;
+                    if self.initializing {
+                        self.db.production = true;
+                        self.dialog = Some(Dialog::OperationError(format!(
+                            "Could not load preferences. Production protection enabled. {e}"
+                        )));
+                    }
                     self.status = e;
                     self.last_load = Instant::now();
                 }
@@ -500,6 +535,9 @@ impl Session {
                 Ok(Update::Views(db)) => {
                     if self.initializing {
                         self.monitor.appearance = db.appearance;
+                        if self.host == "." && !db.startup.is_empty() {
+                            self.project = Some(db.startup.clone());
+                        }
                     }
                     if (self.initializing || self.db.profile != db.profile)
                         && let Some((_, auto, seconds)) = &db.profile
@@ -555,6 +593,7 @@ impl Session {
                     self.queue_mark = None;
                     self.monitor.observe(&entries);
                     self.entries = entries;
+                    self.resume_tabs();
                     if std::mem::take(&mut self.reload_after_refresh)
                         && let Some(q) = &self.queue
                     {
@@ -603,9 +642,11 @@ impl Session {
                 }
                 Ok(Update::Preview(value)) => {
                     if self.auto_view {
-                        let text = value.views[1].1.trim_start_matches('\u{feff}').trim_start();
+                        let text = value.views[8].1.trim_start_matches('\u{feff}').trim_start();
                         self.view = if value.binary {
                             7
+                        } else if value.views[10].1.trim_start().starts_with('<') {
+                            10
                         } else if text.starts_with('<') {
                             4
                         } else if text.starts_with(['{', '[']) {
@@ -614,6 +655,8 @@ impl Session {
                             2
                         } else if value.msg.body.starts_with(&[254, 255]) {
                             3
+                        } else if text.contains('\0') || text.contains('�') {
+                            6
                         } else {
                             1
                         };

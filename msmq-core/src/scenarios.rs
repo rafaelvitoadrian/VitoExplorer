@@ -260,11 +260,39 @@ pub fn run_all() -> Vec<String> {
         lab.set_fault(HOSTS[0], Fault::Healthy)?;
         require(started.elapsed().as_millis() >= 340 && list == lab.list(HOSTS[0], true)?)
     });
+    check("Equalize queue counts and verify read-only guard", &|| {
+        let lab = Lab::default();
+        let q = lab.open_named(HOSTS[0], "test_orders", false)?.0;
+        let d = lab.open_named(HOSTS[0], "test_inbox", true)?.0;
+        for _ in 0..4 {
+            lab.send(&q, &Message::default(), None)?;
+        }
+        let plan = || equalize::review(&lab, vec![q.clone(), d.clone()]);
+        let p = bulk::Progress::default();
+        require(equalize::apply(&lab, plan()?, true, &p).is_err() && lab.count(&q)? == 5)?;
+        equalize::apply(&lab, plan()?, false, &p)?;
+        require(lab.count(&q)? == 3 && lab.count(&d)? == 3)
+    });
+    check("Cross-server duplicate lookup without deletion", &|| {
+        let lab = Lab::default();
+        let q = lab.open_named(HOSTS[0], "test_orders", false)?.0;
+        let d = lab.open_named(HOSTS[1], "test_inbox", true)?.0;
+        let msg = lab.read(&q, &lab.page(&q, 0, 1)?[0])?;
+        lab.send(&d, &msg, None)?;
+        let report = inspect::scan(
+            &lab,
+            &[q.clone(), d.clone()],
+            "",
+            true,
+            &bulk::Progress::default(),
+        )?;
+        require(report.contains("same body") && lab.count(&q)? == 1 && lab.count(&d)? == 2)
+    });
     report
 }
 #[test]
 fn all_isolated_scenarios_pass() {
     let lines = run_all();
-    assert_eq!(lines.len(), 18);
+    assert_eq!(lines.len(), 20);
     assert!(lines.iter().all(|s| s.starts_with("PASS")), "{lines:?}");
 }
