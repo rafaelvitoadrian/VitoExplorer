@@ -732,62 +732,91 @@ impl Session {
                 });
             });
             header.body(|ui| {
-                for i in 0..self.entries.len() {
-                    let e = &self.entries[i];
-                    if e.group != group {
-                        continue;
-                    }
-                    let q = e.queue.clone();
-                    let cnt = e.stats.map_or("?".into(), |v| v.0.to_string());
-                    let access = if q.host != "." && matches!(group, "Private" | "Public") {
-                        match q.remote_transactional {
-                            Some(true) if !q.read_only => " · Write (TX)",
-                            Some(false) if !q.read_only => " · Write",
-                            _ => " · Read",
-                        }
+                let mut names: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+                for (i, e) in self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.group == group)
+                {
+                    let prefix =
+                        if !self.db.separator.is_empty() && matches!(group, "Private" | "Public") {
+                            short(&e.queue)
+                                .split_once(self.db.separator.as_str())
+                                .map_or("", |x| x.0)
+                        } else {
+                            ""
+                        };
+                    names.entry(prefix.to_owned()).or_default().push(i);
+                }
+                for (name, indices) in names {
+                    if name.is_empty() {
+                        self.queue_nodes(ui, group, indices)
                     } else {
-                        ""
-                    };
-                    let text = RichText::new(format!("{} ({cnt}){access}", short(&q)));
-                    let text = if self.changed.contains(&q.format)
-                        && self.last_refresh.elapsed().as_secs() < 2
-                    {
-                        text.color(look::green())
-                    } else {
-                        text
-                    };
-                    let r = ui
-                        .horizontal(|ui| {
-                            glyph(ui, Icon::Queue);
-                            ui.selectable_label(self.queue.as_ref() == Some(&q), text)
-                        })
-                        .inner
-                        .on_hover_text(format!(
-                            "{}\n{}",
-                            q.name,
-                            e.stats.map_or(e.error.clone(), |s| grid::human(s.1))
-                        ));
-                    if group == "Outgoing" {
-                        r.context_menu(|ui| self.queue_menu(ui, Some(q.clone())));
-                        if r.clicked() {
-                            self.open(None, Some(group.into()), false);
-                            self.queue_filter = q.name;
-                        }
-                        continue;
+                        egui::CollapsingHeader::new(&name)
+                            .id_salt((group, &name))
+                            .show(ui, |ui| self.queue_nodes(ui, group, indices));
                     }
-                    if r.clicked() || r.middle_clicked() {
-                        self.open(
-                            Some(q.clone()),
-                            None,
-                            r.middle_clicked() || ui.input(|i| i.modifiers.ctrl),
-                        );
-                    }
-                    r.context_menu(|ui| self.queue_menu(ui, Some(q.clone())));
-                    self.drop_target(ui, &r, q);
                 }
             });
         }
     }
+    fn queue_nodes(&mut self, ui: &mut Ui, group: &str, indices: Vec<usize>) {
+        for i in indices {
+            let e = &self.entries[i];
+            let q = e.queue.clone();
+            let cnt = e.stats.map_or("?".into(), |v| v.0.to_string());
+            let access = if q.host != "." && matches!(group, "Private" | "Public") {
+                match q.remote_transactional {
+                    Some(true) if !q.read_only => " · Write (TX)",
+                    Some(false) if !q.read_only => " · Write",
+                    _ => " · Read",
+                }
+            } else {
+                ""
+            };
+            let text = RichText::new(format!("{} ({cnt}){access}", short(&q)));
+            let text = if self.db.threshold > 0
+                && e.stats.is_some_and(|(n, _)| n >= self.db.threshold)
+            {
+                text.color(look::gold())
+            } else if self.changed.contains(&q.format) && self.last_refresh.elapsed().as_secs() < 2
+            {
+                text.color(look::green())
+            } else {
+                text
+            };
+            let r = ui
+                .horizontal(|ui| {
+                    glyph(ui, Icon::Queue);
+                    ui.selectable_label(self.queue.as_ref() == Some(&q), text)
+                })
+                .inner
+                .on_hover_text(format!(
+                    "{}\n{}",
+                    q.name,
+                    e.stats.map_or(e.error.clone(), |s| grid::human(s.1))
+                ));
+            if group == "Outgoing" {
+                r.context_menu(|ui| self.queue_menu(ui, Some(q.clone())));
+                if r.clicked() {
+                    self.open(None, Some(group.into()), false);
+                    self.queue_filter = q.name;
+                }
+                continue;
+            }
+            if r.clicked() || r.middle_clicked() {
+                self.open(
+                    Some(q.clone()),
+                    None,
+                    r.middle_clicked() || ui.input(|i| i.modifiers.ctrl),
+                );
+            }
+            r.context_menu(|ui| self.queue_menu(ui, Some(q.clone())));
+            self.drop_target(ui, &r, q);
+        }
+    }
+
     pub(super) fn drop_target(&mut self, ui: &Ui, r: &egui::Response, q: Queue) {
         if r.enabled() && q.writable().is_ok() {
             self.add_drop_zone(ui.ctx(), r.interact_rect, q.clone());

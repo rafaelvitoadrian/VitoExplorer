@@ -17,6 +17,10 @@ use std::collections::BTreeMap;
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Library {
     #[serde(default)]
+    threshold: u32,
+    #[serde(default)]
+    separator: String,
+    #[serde(default)]
     startup: Vec<project::Server>,
     #[serde(default)]
     viewer: Option<(bool, usize, usize)>,
@@ -38,6 +42,9 @@ struct Library {
 }
 impl Library {
     fn validate(&self) -> msmq_core::Result<()> {
+        if self.separator.chars().count() > 1 || self.separator.chars().any(char::is_control) {
+            return Err(msmq_core::Error::Refused("Invalid queue separator"));
+        }
         if !self.startup.is_empty() {
             project::parse(
                 &serde_json::to_vec(&self.startup)
@@ -187,7 +194,7 @@ enum Dialog {
     Equalize(Vec<Queue>),
     ConfirmEqualize(msmq_core::equalize::Review),
     EditSchema(Vec<msmq_core::archive::QueueDefinition>),
-    Profile(String, bool, u64),
+    Profile(String, bool, u64, u32, String),
     Unlock(String),
     Monitor,
     Report(String),
@@ -235,6 +242,10 @@ enum Dialog {
         tx: bool,
     },
     Compose {
+        correlation: String,
+        app_specific: u32,
+        body_type: u32,
+        extension: String,
         encoding: usize,
         priority: u8,
         delivery: bool,

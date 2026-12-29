@@ -2,7 +2,7 @@
 
 **VitoExplorer VE untuk Microsoft Message Queuing di Windows x64.** Tabel memuat persyaratan dan usulan. Rincian pengujian versi awal tersedia di [hasil verifikasi Windows](#hasil-verifikasi-windows). Catatan fase di bawah merekam kondisi pada saat masing-masing fase dikerjakan.
 
-Buka [hasil verifikasi versi portabel v0.4.1](#rilis-v041) untuk versi terbaru.
+Lihat bagian v1.1.0 di akhir dokumen untuk hasil terbaru.
 
 ## Cara membaca hasil riset
 
@@ -520,3 +520,10 @@ VE menggunakan proses lokal pada host pemilik sesuai batas [MQGetQueueProperties
 [CI Windows commit b39fc00](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52279999402) lulus 93 tes tanpa kegagalan, terdiri atas 76 tes workspace dan 17 tes integrasi MSMQ asli yang dijalankan terpisah. EXE menjalankan 18 skenario sebelum aktivasi MSMQ dan lulus uji pembukaan aplikasi. Skenario ini juga tercakup dalam tes agregat workspace. Peek 100.001 pesan memerlukan 354 ms dan pengiriman 100.000 pesan memerlukan 19,06 detik. Uji sejuta pesan terpisah di atas memakai commit sebelumnya. Tiga pengujian lingkungan tambahan tidak dijalankan.
 
 [Publikasi](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/52280558045) mengambil artefak Windows dari run yang sudah lulus. [Rilis stabil](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.0.0) memiliki satu aset VitoExplorer.exe berukuran 14.198.272 byte. SHA-256 unduhan publik cocok dengan nilai GitHub `a0c5922c4bff8a923a3db29a793dff8e8f01c740f2d9e8309cb8d44f865a242d`. Pemeriksaan PE mengonfirmasi GUI x64, pemuatan tertunda mqrt.dll dan tidak ada impor dinamis Visual C++ Redistributable.
+
+## v1.1.0 · Operasi antrean dan inspeksi
+
+- [x] Pengujian lokal pemerataan berbasis jumlah, penolakan rencana kedaluwarsa dan read-only, pencarian duplikat, grup filter, folder dan batas pembacaan NRBF. Total 62 tes lokal termasuk 20 skenario dalam satu tes agregat.
+- [x] Pencarian global dari **Search Queue** sudah memakai urutan lintas halaman sebelum rilis ini. Tabel utama tetap memfilter halaman aktif. V1.1 menambahkan menu header dan filter bertingkat.
+- [ ] Uji perangkat fisik untuk drag antarjendela, perubahan DPI, pengaturan project, pintasan, navigasi tab dan dialog baru.
+- [ ] AD, SSH dan MSDTC antarhost asli, kompatibilitas arsip Cogin, serta Authenticode belum terverifikasi. Tidak ada klaim kesetaraan penuh dengan QueueExplorer.

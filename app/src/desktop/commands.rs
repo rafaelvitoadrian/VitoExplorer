@@ -97,6 +97,10 @@ impl Session {
             }
             Compose => {
                 self.dialog = Some(Dialog::Compose {
+                    correlation: "00".repeat(20),
+                    app_specific: 0,
+                    body_type: 0,
+                    extension: String::new(),
                     encoding: 0,
                     priority: 3,
                     delivery: true,

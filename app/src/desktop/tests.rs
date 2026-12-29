@@ -226,7 +226,7 @@ fn dialog_gallery_renders_and_escape_cancels() {
         Dialog::About,
         Dialog::Report("PASS".into()),
         Dialog::Monitor,
-        Dialog::Profile("Development".into(), true, 10),
+        Dialog::Profile("Development".into(), true, 10, 0, String::new()),
         Dialog::Private(Box::new(private::Panel::open(None))),
         Dialog::Unlock(String::new()),
         Dialog::Acl(Box::new(acl::Editor::new("D:(A;;0x2;;;WD)".into()))),

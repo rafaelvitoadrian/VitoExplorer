@@ -720,3 +720,36 @@ fn transactional_equalize_counts_and_refuse_stale() {
     bytes.sort();
     assert_eq!(bytes, [1, 2, 3, 4, 5, 6]);
 }
+
+#[test]
+#[ignore = "requires Windows MSMQ"]
+fn cross_queue_search_finds_copy_without_consuming() {
+    use msmq_core::{bulk::Progress, inspect};
+    let _com = mq::Apartment::enter().unwrap();
+    let a = Fixture::new(false);
+    let b = Fixture::new(false);
+    let m = Message {
+        header: mq::Header {
+            label: "test_copy_é".into(),
+            correlation: [0xab; 20],
+            ..Default::default()
+        },
+        body: b"payload".to_vec(),
+        extension: vec![4, 5],
+    };
+    a.run(vec![], Action::Send(m.clone()));
+    b.run(vec![], Action::Send(m));
+    let queues = [a.0.clone(), b.0.clone()];
+    let p = Progress::default();
+    assert!(
+        inspect::scan(&Windows, &queues, "", true, &p)
+            .unwrap()
+            .contains("1 matches")
+    );
+    assert!(
+        inspect::scan(&Windows, &queues, &"AB".repeat(20), false, &p)
+            .unwrap()
+            .contains("2 matches")
+    );
+    assert_eq!((a.rows().len(), b.rows().len()), (1, 1));
+}

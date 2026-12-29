@@ -118,7 +118,7 @@ impl Session {
                 proceed = (1..=32).contains(&selected.len()) && (*dup || !query.trim().is_empty());
                 caption = "Scan selected queues";
             }
-            Dialog::Profile(alias, auto, seconds) => {
+            Dialog::Profile(alias, auto, seconds, threshold, separator) => {
                 ui.heading("Connection Profile");
                 ui.strong(computer(&self.host));
                 ui.label("Display name");
@@ -129,6 +129,18 @@ impl Session {
                         .range(1..=3600)
                         .suffix(" seconds"),
                 );
+                ui.horizontal(|ui| {
+                    ui.label("Message count warning (0 disables)");
+                    ui.add(egui::DragValue::new(threshold));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Group queue names at");
+                    ui.add(
+                        egui::TextEdit::singleline(separator)
+                            .char_limit(1)
+                            .hint_text("e.g. _"),
+                    );
+                });
                 ui.label("Saved per computer. Connections always start read-only. Credentials and write permissions are not saved.");
                 proceed = alias.len() <= 64 && !alias.chars().any(char::is_control);
                 caption = "Save";
@@ -956,6 +968,10 @@ impl Session {
                 caption = "Create";
             }
             Dialog::Compose {
+                correlation,
+                app_specific,
+                body_type,
+                extension,
                 label,
                 body,
                 priority,
@@ -970,6 +986,35 @@ impl Session {
                     ui.checkbox(delivery, "Recoverable");
                     for (i, s) in ["UTF-8", "UTF-16 LE", "UTF-16 BE"].iter().enumerate() {
                         ui.selectable_value(encoding, i, *s);
+                    }
+                });
+                ui.collapsing("Message properties", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("AppSpecific");
+                        ui.add(egui::DragValue::new(app_specific));
+                        ui.label("Body type");
+                        ui.add(egui::DragValue::new(body_type));
+                    });
+                    ui.label("Correlation ID · 40 hexadecimal digits");
+                    ui.text_edit_singleline(correlation);
+                    ui.label("Extension · UTF-8");
+                    ui.text_edit_singleline(extension);
+                });
+                proceed = self.can_write()
+                    && correlation.len() == 40
+                    && correlation.bytes().all(|b| b.is_ascii_hexdigit());
+                if !proceed {
+                    ui.label("Check write access and the correlation ID.");
+                }
+                ui.menu_button("Insert sample into empty body", |ui| {
+                    for (title, sample) in [
+                        ("JSON", r#"{"id":"test_001","status":"new"}"#),
+                        ("XML", r#"<order id="test_001">new</order>"#),
+                        ("Unicode", "Uji MSMQ • 日本語 • 🚀"),
+                    ] {
+                        if item(ui, title, "", body.is_empty()) {
+                            *body = sample.into();
+                        }
                     }
                 });
                 editor(ui, label, body);
@@ -1048,8 +1093,10 @@ impl Session {
             Dialog::Scan(_, queues, query, duplicates) => {
                 self.dispatch(Job::Scan(queues, query, duplicates))
             }
-            Dialog::Profile(alias, auto, seconds) => {
+            Dialog::Profile(alias, auto, seconds, threshold, separator) => {
                 let mut db = self.db.clone();
+                db.threshold = threshold;
+                db.separator = separator;
                 db.profile = Some((alias.trim().to_string(), auto, seconds));
                 self.dispatch(Job::WriteViews(self.host.clone(), db));
             }
@@ -1222,14 +1269,10 @@ impl Session {
                     msg.header.label = label;
                     msg.header.priority = priority;
                     msg.header.delivery = recoverable.into();
-                    if correlation.len() != 40
-                        || !correlation.bytes().all(|b| b.is_ascii_hexdigit())
-                    {
+                    let Some(id) = parse_id(&correlation) else {
                         return;
-                    }
-                    for (i, b) in msg.header.correlation.iter_mut().enumerate() {
-                        *b = u8::from_str_radix(&correlation[i * 2..i * 2 + 2], 16).unwrap();
-                    }
+                    };
+                    msg.header.correlation = id;
                     msg.header.app_specific = app_specific;
                     msg.header.body_type = body_type;
                     msg.body = encoding.encode(&body.join());
@@ -1286,6 +1329,10 @@ impl Session {
                 Err(e) => self.status = e.to_string(),
             },
             Dialog::Compose {
+                correlation,
+                app_specific,
+                body_type,
+                extension,
                 label,
                 body,
                 priority,
@@ -1297,15 +1344,23 @@ impl Session {
                     2 => msmq_core::preview::TextEncoding::Utf16Be.encode(&body),
                     _ => body.into_bytes(),
                 };
+                let Some(correlation) = parse_id(&correlation) else {
+                    return;
+                };
+                let extension = extension.into_bytes();
                 self.submit_text(Action::Send(Message {
                     header: Header {
+                        correlation,
+                        app_specific,
+                        body_type,
+                        extension_size: extension.len() as u32,
                         label,
                         priority,
                         delivery: delivery.into(),
                         ..Default::default()
                     },
                     body,
-                    ..Default::default()
+                    extension,
                 }));
             }
         }
@@ -1322,4 +1377,21 @@ fn editor(ui: &mut Ui, label: &mut String, body: &mut String) {
             .desired_width(f32::INFINITY)
             .desired_rows(13),
     );
+}
+
+fn parse_id(input: &str) -> Option<[u8; 20]> {
+    if input.len() != 40 || !input.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0; 20];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&input[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+#[test]
+fn exact_id_required() {
+    assert_eq!(parse_id(&"a1".repeat(20)), Some([161; 20]));
+    assert_eq!(parse_id(&"é".repeat(20)), None);
+    assert_eq!(parse_id("abcd"), None);
 }

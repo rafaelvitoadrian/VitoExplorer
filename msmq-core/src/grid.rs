@@ -135,7 +135,7 @@ pub fn cell(h: &Header, index: usize, col: usize, extras: &[String]) -> String {
         _ => extras.get(col - CUSTOM).cloned().unwrap_or_default(),
     }
 }
-pub(crate) fn number(h: &Header, i: usize, c: usize) -> Option<u64> {
+pub fn number(h: &Header, i: usize, c: usize) -> Option<u64> {
     Some(match c {
         0 => i as u64 + 1,
         2 => h.size.into(),

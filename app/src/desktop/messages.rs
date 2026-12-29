@@ -27,8 +27,13 @@ impl Session {
             }
         }
         self.toolbar(ui);
-        let filtering =
-            !self.filter.is_empty() || self.grid.filters.values().any(|p| !p.is_empty());
+        let filtering = !self.filter.is_empty()
+            || self
+                .grid
+                .alternatives
+                .iter()
+                .any(|g| g.values().any(|s| !s.is_empty()))
+            || self.grid.filters.values().any(|p| !p.is_empty());
         let visible = self.visible();
         if let Some(c) = self.grid.group {
             ui.horizontal(|ui| {
@@ -87,6 +92,7 @@ impl Session {
                     .clicked()
                 {
                     self.grid.filters.clear();
+                    self.grid.alternatives.clear();
                     self.filter.clear();
                     self.clear_selection();
                 }
@@ -181,6 +187,52 @@ impl Session {
                                         }
                                         if item(ui, "Clear sorting", "", true) {
                                             self.grid.sort = None
+                                        }
+                                        ui.menu_button("Filter by value", |ui| {
+                                            let mut options = BTreeSet::new();
+                                            for (i, h) in self.rows.iter().enumerate() {
+                                                let value = grid::cell(
+                                                    h,
+                                                    self.page * self.grid.limit + i,
+                                                    col,
+                                                    self.values
+                                                        .get(i)
+                                                        .map_or(&[][..], Vec::as_slice),
+                                                );
+                                                let key = grid::number(
+                                                    h,
+                                                    self.page * self.grid.limit + i,
+                                                    col,
+                                                )
+                                                .map(|v| v.to_string())
+                                                .unwrap_or_else(|| value.clone());
+                                                if key.len() <= 250 {
+                                                    options.insert((value, key));
+                                                }
+                                                if options.len() >= 24 {
+                                                    break;
+                                                }
+                                            }
+                                            ui.weak("First 24 distinct values on this page");
+                                            for (value, key) in options {
+                                                if ui
+                                                    .button(if value.is_empty() {
+                                                        "(empty)"
+                                                    } else {
+                                                        &value
+                                                    })
+                                                    .clicked()
+                                                {
+                                                    self.grid
+                                                        .filters
+                                                        .insert(col, format!("={key}"));
+                                                    self.clear_selection();
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                        if item(ui, "Search all pages in this order…", "", true) {
+                                            self.dialog = Some(Dialog::Search(self.filter.clone()))
                                         }
                                         if item(ui, "Filter Editor…", "", true) {
                                             self.dialog = Some(Dialog::Filters(

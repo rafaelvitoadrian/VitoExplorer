@@ -185,7 +185,13 @@ impl Session {
                 .as_ref()
                 .map(|p| p.0.clone())
                 .unwrap_or_default();
-            self.dialog = Some(Dialog::Profile(alias, self.auto, self.seconds));
+            self.dialog = Some(Dialog::Profile(
+                alias,
+                self.auto,
+                self.seconds,
+                self.db.threshold,
+                self.db.separator.clone(),
+            ));
         }
         if item(ui, "Connection Monitor…", "", true) {
             self.dialog = Some(Dialog::Monitor);

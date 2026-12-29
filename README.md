@@ -15,11 +15,21 @@ Aplikasi desktop Windows x64 untuk memeriksa dan mengelola Microsoft Message Que
 
 Jika ingin memeriksa unduhan, bandingkan hasil `Get-FileHash .\VitoExplorer.exe -Algorithm SHA256` dengan nilai di catatan rilis. Pengaturan yang disimpan memakai profil pengguna Windows melalui `%LOCALAPPDATA%\VitoExplorer`.
 
-## Peralatan versi 1.0.0
+## Peralatan versi 1.1.0
+
+### Perubahan sejak v1.0.0
+
+- **Message → Equalize Queue Counts…** menyeimbangkan jumlah aktual pada 2–32 queue satu host, maksimal 10.000 pemindahan. Tinjau perubahan tiap queue. Hentikan produsen dan konsumen lain selama operasi. Transaksi memerlukan semua queue lokal dan transactional. Tanpa transaksi, salinan diverifikasi sebelum sumber dihapus. Jika ada kesalahan, periksa kedua sisi untuk mendeteksi penyelesaian sebagian atau duplikat.
+- **Tools → Search Servers / Duplicates…** membaca maksimum 100.000 pesan dari hingga 32 queue pilihan. Cari label, ID atau Correlation ID. Pemeriksaan duplikat menghitung SHA-256 dari panjang body, body dan extension mentah hingga 256 MiB. Hanya 500 kecocokan pertama ditampilkan. **Server Dashboard…** merangkum sampel yang sudah tersedia.
+- **Tools → Connection Profile…** mengatur ambang peringatan dan pemisah nama queue. **Server groups** menerima jalur seperti QA/East. Seret pegangan di sebelah komputer untuk mengurutkan atau memindahkannya. Pilih komputer lokal lalu **File → Set Startup Project** untuk menyimpan snapshot tab dan grup. Host remote menunggu dipilih. Tab dipulihkan berdasarkan nama yang ditemukan. Gunakan **Forget Startup Project** untuk membatalkan. Lindungi file project dan laporan yang memuat nama internal.
+- **View → Preferences…** mengatur skala UI dan viewer awal. **Manage Views → Join columns** menambahkan kolom ke tampilan aktif. Simpan sebagai view baru. Filter Editor mendukung beberapa grup OR berisi syarat AND. Klik kanan header untuk memilih nilai atau mencari lintas halaman.
+- **Queue → Apply Schema Set…** mendukung rename, duplikasi dan perbandingan sebelum perubahan lokal. Eksekusi beberapa definisi dapat berhasil sebagian. **New Message → Message properties** menyediakan Correlation ID, AppSpecific, Body type dan extension UTF-8.
+- **Custom Folders** menerima aturan seperti `@Private|@Public|!archive`. Tambahkan pengecualian manual lewat pemilih queue. Log operasi berotasi pada 4 MiB dengan tiga cadangan lokal. Beberapa proses dapat menulis bersamaan sehingga log ini hanya untuk diagnosis.
+- Jalankan `.\VitoExplorer.exe --lab-soak 60 | Out-String` untuk mengulang simulasi selama 60 detik. Batas durasi 1–86.400 detik. Untuk memantau memori, jalankan `./scripts/Lab-Soak.ps1 -Executable .\VitoExplorer.exe -Seconds 60` dari source tree. Skrip bersifat opsional.
 
 Baca [catatan rilis dan batas dukungan](docs/RELEASE-1.0.md) sebelum membuka akses tulis. Di **Tools**, gunakan **Connection Profile…** untuk pengaturan host, **Queue Diagnostics…** untuk memeriksa queue, atau **Compare Two Messages…** setelah memilih dua pesan. Tema terang dan penyimpanan tampilan tersedia di **View**.
 
-Pilih **Tools → Run All Scenarios** untuk menjalankan 18 skenario terisolasi tanpa server tambahan. Dari PowerShell gunakan `.\VitoExplorer.exe --lab-check | Out-String`.
+Pilih **Tools → Run All Scenarios** untuk menjalankan 20 skenario terisolasi tanpa server tambahan. Dari PowerShell gunakan `.\VitoExplorer.exe --lab-check | Out-String`.
 
 ## Mencoba dua server tanpa Active Directory
 
@@ -103,14 +113,14 @@ Pilih komputer di **Servers**, lalu buka **Private Queues** atau grup lainnya. S
 - Atur **Limit** dari 10 sampai 10.000 baris per halaman. Statistik dan daftar pesan memiliki kontrol **Refresh** terpisah. Waktu ditampilkan dalam UTC.
 - Klik judul kolom untuk mengurutkan dan klik kanan untuk mengelompokkan. Isi filter di bawah judul, misalnya `order%paid` atau `>=1024` pada Body size. Ctrl+F membuka filter lanjutan. Filter dan urutan tabel berlaku pada halaman aktif. Gunakan **Search Queue** untuk menerapkan filter, urutan dan grup pada seluruh queue. **Previous** dan **Next** membaca ulang queue dan memakai batas halaman yang dipilih.
 - Buka **View → Add/Remove Columns** untuk XPath, JSONPath atau regex seperti `re:order=([0-9]+)`. Simpan pengaturan dengan Ctrl+Shift+S. Nilai filter kolom tersimpan di profil Windows.
-- Pilih pesan untuk melihat body dan extension. Klik ganda untuk properti dan editor. **View → Body Compression** mendukung GZip dan Deflate. NRBF dibaca sebatas header, tanpa deserialisasi objek.
+- Pilih pesan untuk melihat body dan extension. Klik ganda untuk properti dan editor. **View → Body Compression** mendukung GZip dan Deflate. Untuk NRBF, pembaca menampilkan header dan sebagian struktur record tanpa deserialisasi objek.
 
 ## Mengubah data
 
 Lepas centang **Read-only** pada koneksi yang ingin ditulisi. Pada queue remote, pilih **Check Remote Queue…** untuk membaca tipe transaksi dan jumlah pesan, lalu centang **Enable writes for this queue → Apply**. Hak akses Windows tetap berlaku. Untuk operasi antarserver aktifkan kedua queue. Untuk administrasi private queue gunakan **Queue → Private Queue Administration…**. Periksa nama, jumlah pesan dan tujuan pada dialog konfirmasi.
 
 - **Message → Move to Subqueue** memindahkan pesan dari antrean utama lokal ke subqueue dan mempertahankan Message ID. Panel **Subqueues** menampilkan subqueue yang ditemukan oleh MSMQ. **Return to Parent Queue** mengembalikan pesan dengan Message ID yang sama. **Open Subqueue** juga bisa membuka subqueue berdasarkan nama.
-- **Load Balance** membagi seleksi secara bergilir ke queue bertipe sama. Untuk queue nontransactional, tujuan dapat berada di host lain jika MSMQ dapat memverifikasi identitasnya.
+- **Distribute Selection** membagi seleksi secara bergilir ke queue bertipe sama. Untuk queue nontransactional, tujuan dapat berada di host lain jika MSMQ dapat memverifikasi identitasnya.
 - Untuk administrasi public queue remote, pilih komputer tujuan, gunakan **New Queue** atau klik kanan public queue untuk properti, izin dan hapus. Jalur ini memerlukan Active Directory dan belum diuji pada domain nyata.
 - Buka **File → New Window** untuk seret pesan ke queue pada jendela VitoExplorer lain. Tahan Ctrl untuk menyalin. Konfirmasi muncul pada jendela sumber.
 - Move antar-queue transactional lokal menggunakan satu transaksi MSMQ. Jika status commit tidak pasti, periksa kedua queue sebelum mencoba lagi.
@@ -127,7 +137,7 @@ Gunakan Ctrl+S dan Ctrl+L untuk arsip `.ve`. Impor definisi menerapkan konfigura
 
 Untuk **Bulk Paste**, pilih pesan atau salin dahulu dengan Ctrl+C lalu buka tujuan pada komputer yang sama. Untuk mengirim ulang pesan journal atau dead-letter, gunakan **Requeue to…** dan periksa tujuan. Pesan asli tetap tersimpan.
 
-**Queue → Export Schema Set** menyimpan definisi queue dari daftar aktif. **Apply Schema Set** menampilkan perubahan dan meminta pengguna memilih definisi yang akan dibuat atau diperbarui. **File → Save Project** menyimpan daftar komputer. **Custom Folders** mengelompokkan queue dengan filter nama.
+**Queue → Export Schema Set** menyimpan definisi queue dari daftar aktif. **Apply Schema Set** menampilkan perubahan dan meminta pengguna memilih definisi yang akan dibuat atau diperbarui. **File → Save Project** menyimpan urutan komputer, grup dan nama tab antrean. **Custom Folders** mengelompokkan queue dengan filter nama.
 
 ## Struktur dan rilis
 
