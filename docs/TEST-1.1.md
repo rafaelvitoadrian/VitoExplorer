@@ -1,8 +1,10 @@
-# Uji laptop Windows · VitoExplorer VE v1.1.0
+# Uji laptop Windows · VitoExplorer VE v1.1.1
 
-[Unduh EXE x64](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v1.1.0/VitoExplorer.exe) · [Rilis dan SHA-256](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.1.0) · [Prompt ChatGPT Desktop](PROMPT-1.1.md)
+[Unduh EXE x64](https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v1.1.1/VitoExplorer.exe) · [Rilis dan SHA-256](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.1.1) · [Prompt ChatGPT Desktop](PROMPT-1.1.md)
 
 **Mulai dari A dan B.** Jika Anda hanya punya akses ke server produksi, batasi pengujian pada A, B dan C. Jalankan D–H hanya dalam lingkungan pengujian yang disetujui. Jangan menonaktifkan antivirus, SmartScreen atau kebijakan organisasi.
+
+Untuk uji cepat, selesaikan A01–A05 dahulu. Fokus versi ini pada perubahan mesin font dan panel docking. Catat resolusi, skala layar, tema dan apakah ada monitor kedua. Jika A01 gagal, hentikan pengujian dan simpan pesan galat yang sudah disamarkan.
 
 ## A · EXE dan lab tanpa MSMQ
 
@@ -11,11 +13,12 @@
 ~~~powershell
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path '.\VitoExplorer.exe').Path
-$expected = 'a0001ad62b1527741d80df0ecb8f606871a89daee5c54945bf13ef1abfce657c'
+$expected = (Read-Host 'Tempel 64 digit SHA-256 dari catatan rilis v1.1.1 di GitHub').Trim()
+if ($expected -notmatch '^[0-9a-f]{64}$') { throw 'Format SHA-256 salah' }
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) {
     throw 'SHA-256 berbeda. Jangan menjalankan EXE.'
 }
-if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne '1.1.0') {
+if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne '1.1.1') {
     throw 'Versi EXE berbeda'
 }
 $log = Join-Path $env:TEMP ("VE-lab-" + [guid]::NewGuid().ToString('N') + ".txt")
@@ -30,6 +33,9 @@ if ($p.ExitCode -ne 0 -or @($lines | Where-Object { $_ -like 'PASS*' }).Count -n
 
 - [ ] A02 Buka simulasi dengan `.\VitoExplorer.exe --remote-lab`. Pastikan ada tulisan **SIMULATION**, VE-EAST dan VE-WEST. Ulangi **Tools → Run All Scenarios**. Harus ada 20 PASS.
 - [ ] A03 Opsional, jalankan `.\VitoExplorer.exe --lab-soak 60 | Out-String`. Tunggu satu menit. Harapkan keterangan jumlah putaran dan `$LASTEXITCODE` 0. Ini menguji pengulangan simulasi, bukan kestabilan jaringan atau GUI berjam-jam.
+
+- [ ] A04 Dalam SIMULATION, buka daftar pesan dan detail. Kecilkan jendela hingga batas minimum lalu maksimalkan. Geser pembatas vertikal dan horizontal yang tersedia. Pindahkan tab dan kembalikan. Pastikan arah kursor benar, panel mengikuti gerakan dan isi tab sesuai pilihan setelah berpindah. Coba tema terang dan gelap. Jika ada monitor berbeda DPI, pindahkan jendela di antara keduanya dan cek posisi klik.
+- [ ] A05 Di lab, gunakan pesan dummy berisi `Uji café – Ω 123`. Periksa label dan body, seleksi serta salin teks ke editor lokal. Bandingkan karakter, catat glyph hilang terpisah dari perubahan isi. Periksa fokus kolom pencarian dan pastikan mengetik tidak memicu pintasan operasi pesan. Tutup dialog dengan Esc dan pastikan tidak ada perubahan tak disengaja.
 
 ## B · Gangguan dan keamanan di lab
 
