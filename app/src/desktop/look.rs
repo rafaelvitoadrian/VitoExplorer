@@ -58,7 +58,7 @@ pub fn blue() -> Color32 {
     }
 }
 pub fn theme(ctx: &egui::Context) {
-    let mut s = (*ctx.style()).clone();
+    let mut s = (*ctx.global_style()).clone();
     s.visuals = if light() {
         egui::Visuals::light()
     } else {
@@ -111,7 +111,7 @@ pub fn theme(ctx: &egui::Context) {
             12.
         };
     }
-    ctx.set_style(s);
+    ctx.set_global_style(s);
 }
 pub fn dock_style(ui: &Ui) -> egui_dock::Style {
     let mut s = egui_dock::Style::from_egui(ui.style());

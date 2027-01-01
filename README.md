@@ -159,3 +159,16 @@ $env:VE_MSMQ_TEST_REMOTE_HOST = "msmq-test.example.com"
 $env:VE_MSMQ_TEST_REMOTE_QUEUE = "test_ve_read"
 cargo test --locked -p msmq-sys --test deployment verifies_remote_inventory_and_peek -- --ignored --nocapture
 ```
+
+### Repo Guard
+
+The Windows MSMQ workflow also runs Repo Guard on Ubuntu for pull requests,
+pushes to main, version tags and manual runs. A release needs both jobs.
+The pinned cargo-audit binary checks Cargo.lock against RustSec. The adapter
+uses policy levels (high for any vulnerability, info for advisories about
+maintenance), not CVSS scores. All findings and audit failures block this job.
+The report exists only in a temporary Git object on the runner. No bot push,
+model credentials or code scanning upload is required.
+
+For the local egui_dock patch and upgrade instructions see
+[vendor/egui_dock/LOCAL.md](vendor/egui_dock/LOCAL.md).

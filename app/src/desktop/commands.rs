@@ -464,7 +464,10 @@ impl Session {
         });
     }
     pub fn shortcuts(&mut self, ui: &Ui) {
-        if self.busy || self.dialog.is_some() || !ui.is_enabled() || ui.ctx().wants_keyboard_input()
+        if self.busy
+            || self.dialog.is_some()
+            || !ui.is_enabled()
+            || ui.ctx().egui_wants_keyboard_input()
         {
             return;
         }

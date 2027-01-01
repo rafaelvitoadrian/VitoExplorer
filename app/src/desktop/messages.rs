@@ -311,7 +311,7 @@ impl Session {
                         })
                     });
             });
-        if ui.is_enabled() && !self.busy && !ui.ctx().wants_keyboard_input() {
+        if ui.is_enabled() && !self.busy && !ui.ctx().egui_wants_keyboard_input() {
             let step = ui.input(|i| {
                 if i.key_pressed(Key::ArrowDown) {
                     1
@@ -358,7 +358,7 @@ impl Session {
         }
     }
     pub(super) fn inspect(&mut self, ui: &mut Ui) {
-        egui::TopBottomPanel::bottom("payload-tabs")
+        egui::Panel::bottom("payload-tabs")
             .frame(band())
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {

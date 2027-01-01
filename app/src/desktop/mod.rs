@@ -152,14 +152,9 @@ pub fn run() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    options.wgpu_options.wgpu_setup =
-        eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
-            instance_descriptor: wgpu::InstanceDescriptor {
-                backends: wgpu::Backends::DX12,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    }
     eframe::run_native(
         "VitoExplorer VE",
         options,

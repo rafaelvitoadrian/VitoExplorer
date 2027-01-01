@@ -29,7 +29,8 @@ impl Desktop {
     }
 }
 impl eframe::App for Desktop {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
         if let Some((source, _)) = self.transfer
             && !self.windows.iter().any(|(id, app)| {
                 *id == source && {
@@ -46,10 +47,11 @@ impl eframe::App for Desktop {
         let mut smoke_child_drawn = false;
         for (id, app) in &mut self.windows {
             let locked = self.transfer.is_some_and(|(_, target)| target == *id);
-            let mut draw = |ctx: &egui::Context| {
+            let mut draw = |ui: &mut egui::Ui| {
+                let ctx = ui.ctx();
                 if locked {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
                         ui.label("Complete the message transfer in the source window.");
                     });
                 } else if *id != ViewportId::ROOT
@@ -57,12 +59,12 @@ impl eframe::App for Desktop {
                 {
                     closed.push(*id);
                 } else {
-                    app.draw(ctx);
+                    app.draw(ui);
                     launch |= std::mem::take(&mut app.new_window);
                 }
             };
             if *id == ViewportId::ROOT {
-                draw(ctx);
+                draw(root);
             } else {
                 ctx.show_viewport_immediate(
                     *id,
@@ -70,12 +72,12 @@ impl eframe::App for Desktop {
                         .with_title("VitoExplorer VE")
                         .with_inner_size([1100., 690.])
                         .with_min_inner_size([920., 600.]),
-                    |ctx, class| {
+                    |ui, class| {
                         if class == ViewportClass::Immediate {
-                            draw(ctx);
+                            draw(ui);
                             smoke_child_drawn = true;
                         } else {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     },
                 );

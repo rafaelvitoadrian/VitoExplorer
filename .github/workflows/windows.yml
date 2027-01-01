@@ -13,6 +13,45 @@ on:
 permissions:
   contents: read
 jobs:
+  repo-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Audit locked dependencies against RustSec
+        id: audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
+          curl -fsSL --retry 3 "https://github.com/RustSec/rustsec/releases/download/cargo-audit/v0.23.0/$archive.tgz" -o "$RUNNER_TEMP/audit.tgz"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $RUNNER_TEMP/audit.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP" "$archive/cargo-audit"
+          rc=0
+          "$RUNNER_TEMP/$archive/cargo-audit" audit --deny warnings --json > "$RUNNER_TEMP/audit.json" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          # Repo Guard reads committed blobs. Build a temporary tree without changing HEAD.
+          python3 -I .github/rustsec.py < "$RUNNER_TEMP/audit.json" > "$RUNNER_TEMP/report.json"
+          cat "$RUNNER_TEMP/report.json"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/guard-index"
+          git read-tree HEAD
+          blob=$(git hash-object -w "$RUNNER_TEMP/report.json")
+          git update-index --add --cacheinfo "100644,$blob,.guard-ci/rustsec.json"
+          ref=$(git -c user.name=CI -c user.email=ci@example.invalid commit-tree "$(git write-tree)" -p HEAD -m "RustSec report")
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - name: Repo Guard 8.0.0
+        uses: rafaelvitoadrian/repo-guard-codex@7a8f59acda3f9e17ba994b81a03e31da4615f13a
+        with:
+          head: ${{ steps.audit.outputs.ref }}
+          reports-dir: .guard-ci
+          require-reports: 'true'
+          strict: 'true'
+          fail-on: info
+      - name: Enforce cargo-audit exit status
+        if: always()
+        run: test "${{ steps.audit.outputs.rc }}" = 0
   verify:
     runs-on: windows-2022
     timeout-minutes: 45
@@ -103,7 +142,7 @@ jobs:
           retention-days: 7
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'rafaelvitoadrian/VitoExplorer'
-    needs: verify
+    needs: [verify, repo-guard]
     runs-on: windows-2022
     permissions:
       contents: write

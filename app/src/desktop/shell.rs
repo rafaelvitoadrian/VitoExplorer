@@ -37,7 +37,7 @@ impl App {
         let s = &mut self.sessions[self.active];
         let ready = !s.busy && s.dialog.is_none();
         let press = |k| ui.input(|i| i.key_pressed(k) && i.modifiers.ctrl);
-        if ready && !ui.ctx().wants_keyboard_input() {
+        if ready && !ui.ctx().egui_wants_keyboard_input() {
             if press(Key::N) {
                 self.new_window = true
             } else if press(Key::T) {
@@ -226,7 +226,7 @@ impl App {
             ui.separator();
             ui.label("MSMQ computer name   (. for this computer)");
             let field = ui.text_edit_singleline(&mut self.host);
-            if field.gained_focus() || !ctx.wants_keyboard_input() {
+            if field.gained_focus() || !ctx.egui_wants_keyboard_input() {
                 field.request_focus();
             }
             ui.label("Remote connections use Windows credentials and open read-only.");
@@ -389,7 +389,8 @@ impl App {
             self.sessions[i].rebuild = true;
         }
     }
-    pub(super) fn draw(&mut self, ctx: &egui::Context) {
+    pub(super) fn draw(&mut self, root: &mut Ui) {
+        let ctx = &root.ctx().clone();
         ctx.request_repaint_after(Duration::from_secs(1));
         let zoom = self.sessions[self.active].db.zoom;
         if let Some(z) = zoom
@@ -439,27 +440,27 @@ impl App {
         if let Some(hosts) = self.sessions.iter_mut().find_map(|s| s.project.take()) {
             self.merge_project(ctx, hosts);
         }
-        egui::TopBottomPanel::top("menu")
+        egui::Panel::top("menu")
             .frame(egui::Frame::NONE.fill(look::base()).inner_margin(2))
-            .show(ctx, |ui| self.menu(ui));
+            .show_inside(root, |ui| self.menu(ui));
         if lab_mode() {
-            egui::TopBottomPanel::top("simulation")
-                .show(ctx, |ui| self.sessions[self.active].lab_controls(ui));
+            egui::Panel::top("simulation")
+                .show_inside(root, |ui| self.sessions[self.active].lab_controls(ui));
         }
-        egui::TopBottomPanel::bottom("status")
+        egui::Panel::bottom("status")
             .frame(egui::Frame::NONE.fill(look::base()).inner_margin(3))
-            .show(ctx, |ui| self.sessions[self.active].status_bar(ui));
+            .show_inside(root, |ui| self.sessions[self.active].status_bar(ui));
         if self.show_servers {
-            egui::SidePanel::left("servers")
+            egui::Panel::left("servers")
                 .frame(
                     egui::Frame::NONE
                         .fill(look::base())
                         .stroke((1., look::edge())),
                 )
-                .default_width(284.)
-                .width_range(190. ..=520.)
+                .default_size(284.)
+                .size_range(190. ..=520.)
                 .resizable(true)
-                .show(ctx, |ui| self.servers(ui));
+                .show_inside(root, |ui| self.servers(ui));
         }
         let destinations = self
             .sessions
@@ -485,11 +486,13 @@ impl App {
             self.dock = layout(s.tabs.len(), self.show_body)
         }
         if let Some(indices) = self.dock.find_tab(&Pane::Messages(s.tab)) {
-            self.dock.set_active_tab(indices)
+            self.dock
+                .set_active_tab(indices)
+                .expect("tab was just located");
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(look::base()))
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 DockArea::new(&mut self.dock)
                     .style(dock_style(ui))
                     .show_leaf_close_all_buttons(false)
@@ -917,7 +920,7 @@ impl Session {
             });
         });
         let list = self.filtered_queues();
-        if ui.is_enabled() && !ui.ctx().wants_keyboard_input() && !self.busy {
+        if ui.is_enabled() && !ui.ctx().egui_wants_keyboard_input() && !self.busy {
             let key = |k| ui.input(|i| i.key_pressed(k));
             if key(Key::F5) {
                 self.refresh()
@@ -1067,13 +1070,7 @@ impl TabViewer for Session {
         }
         egui_dock::widgets::tab_viewer::OnCloseResponse::Ignore
     }
-    fn context_menu(
-        &mut self,
-        ui: &mut Ui,
-        t: &mut Pane,
-        _: egui_dock::SurfaceIndex,
-        _: NodeIndex,
-    ) {
+    fn context_menu(&mut self, ui: &mut Ui, t: &mut Pane, _: egui_dock::NodePath) {
         if let Pane::Messages(i) = *t
             && !self.busy
             && self.dialog.is_none()

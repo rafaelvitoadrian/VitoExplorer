@@ -44,8 +44,8 @@ fn press(ctx: &Context, s: &mut Session, key: Key, ctrl: bool) {
         }],
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = ctx.run_ui(input, |root| {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             s.ui(ui, &mut Pane::Messages(0));
         });
         s.modal(ctx);
@@ -166,7 +166,7 @@ fn docked_table_and_body_render_at_minimum_size() {
         sessions: vec![s],
     };
     for width in [920., 1350.] {
-        let out = ctx.run(
+        let out = ctx.run_ui(
             RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -208,8 +208,8 @@ fn binary_preview_cannot_enter_edit_mode() {
     let p = Preview::decode(m, Compression::GZip);
     assert!(p.binary && p.edit_text.is_none());
     s.preview = Some(Box::new(p));
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = ctx.run_ui(Default::default(), |root| {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             let (_, editable, _, _) = s.fields(ui, &mut Dialog::Detail);
             assert!(!editable);
         });
@@ -285,8 +285,8 @@ fn production_unlock_and_appearance_are_saved_without_write_permissions() {
     for daylight in [true, false] {
         apply_theme(&ctx, daylight);
         assert_ne!(look::ink(), look::base());
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = ctx.run_ui(Default::default(), |root| {
+            egui::CentralPanel::default().show_inside(root, |ui| {
                 let mut wrong = Dialog::Unlock("other".into());
                 let mut correct = Dialog::Unlock(computer(&s.host));
                 assert!(!s.fields(ui, &mut wrong).1);

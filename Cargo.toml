@@ -1,6 +1,7 @@
 [workspace]
 members = ["msmq-sys","msmq-core","app"]
 resolver = "3"
+exclude = ["vendor/egui_dock"]
 
 [workspace.package]
 edition = "2024"

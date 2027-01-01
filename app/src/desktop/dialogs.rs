@@ -1063,7 +1063,7 @@ impl Session {
                 },
             );
             ScrollArea::vertical()
-                .max_height((ctx.screen_rect().height() - 110.).max(220.))
+                .max_height((ctx.content_rect().height() - 110.).max(220.))
                 .show(ui, |ui| {
                     (close, proceed, follow, caption) = self.fields(ui, &mut dialog);
                 });
