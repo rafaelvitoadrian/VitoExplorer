@@ -2,7 +2,7 @@
 
 **VitoExplorer VE untuk Microsoft Message Queuing di Windows x64.** Tabel memuat persyaratan dan usulan. Rincian pengujian versi awal tersedia di [hasil verifikasi Windows](#hasil-verifikasi-windows). Catatan fase di bawah merekam kondisi pada saat masing-masing fase dikerjakan.
 
-Lihat bagian v1.1.0 di akhir dokumen untuk hasil terbaru.
+Lihat bagian v1.1.1 di akhir dokumen untuk hasil terbaru.
 
 ## Cara membaca hasil riset
 
@@ -546,5 +546,12 @@ VE menggunakan proses lokal pada host pemilik sesuai batas [MQGetQueueProperties
 - [x] Pemerataan transactional 6/0/0 menjadi 2/2/2, pemeriksaan ulang rencana lama, verifikasi isi enam pesan dan pencarian salinan lintas dua queue tanpa mengonsumsi pesan.
 - [x] Lab EXE 20 skenario, pengulangan terisolasi 10 detik dengan sampling memori, startup lab dan aplikasi, pemeriksaan versi EXE, fmt dan Clippy. Skenario juga diuji oleh satu tes agregat. Tidak dijumlahkan dua kali. RustSec lokal tanpa pembaruan basis data masih mencatat paste dan ttf-parser sebagai tidak dipelihara.
 - [x] [Rilis v1.1.0](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.1.0) memiliki satu aset VitoExplorer.exe 14.607.872 byte. SHA-256 unduhan publik a0001ad62b1527741d80df0ecb8f606871a89daee5c54945bf13ef1abfce657c cocok dengan GitHub. GUI Windows x64, mqrt.dll dimuat tertunda, tanpa impor dinamis Visual C++ Redistributable.
+
+## v1.1.1 · Rilis portable dan regresi laptop
+
+- [x] [GitHub Actions v1.1.1](https://github.com/rafaelvitoadrian/VitoExplorer/actions/runs/53178751848) lulus. Repo Guard menerima satu laporan RustSec dengan nol temuan. Dependensi paste dan ttf-parser sudah dihapus.
+- [x] Runner Windows x64 lulus 83 tes workspace dan 19 tes integrasi MSMQ satu mesin. Pemeriksaan versi EXE, startup, lab, fmt dan Clippy lulus.
+- [x] [Rilis v1.1.1](https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.1.1) memiliki satu aset VitoExplorer.exe (18.354.176 byte). SHA-256 unduhan publik cocok dengan catatan rilis dan API GitHub, `0386a8128535e68579a9af2e2e22b4023f06761b9dd8193a11bb137c081f3917`.
+- [ ] Uji laptop A01–A05 untuk font, DPI, docking dan fokus keyboard, lalu B dan C sesuai akses. Lanjutkan D–H hanya dengan fixture uji berizin. Hasil AD, SSH dan MSDTC dua mesin nyata masih menunggu lingkungan yang sesuai.
 
 [Checklist pengujian laptop](TEST-1.1.md) · [Prompt ChatGPT Desktop](PROMPT-1.1.md)

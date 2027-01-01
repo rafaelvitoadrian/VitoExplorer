@@ -13,8 +13,7 @@ Untuk uji cepat, selesaikan A01–A05 dahulu. Fokus versi ini pada perubahan mes
 ~~~powershell
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path '.\VitoExplorer.exe').Path
-$expected = (Read-Host 'Tempel 64 digit SHA-256 dari catatan rilis v1.1.1 di GitHub').Trim()
-if ($expected -notmatch '^[0-9a-f]{64}$') { throw 'Format SHA-256 salah' }
+$expected = '0386a8128535e68579a9af2e2e22b4023f06761b9dd8193a11bb137c081f3917'
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) {
     throw 'SHA-256 berbeda. Jangan menjalankan EXE.'
 }

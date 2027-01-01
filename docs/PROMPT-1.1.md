@@ -7,7 +7,8 @@ Bantu saya sebagai QA Windows dan MSMQ menguji VitoExplorer VE v1.1.1 portable p
 
 Gunakan hanya versi 1.1.1.
 EXE https://github.com/rafaelvitoadrian/VitoExplorer/releases/download/v1.1.1/VitoExplorer.exe
-Ambil SHA-256 dari catatan rilis https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.1.1 dan cocokkan dengan file lokal. Jika tidak dapat membuka halaman, minta saya menyalin nilai dari catatan rilis.
+SHA-256 yang harus cocok dengan unduhan lokal dan catatan rilis https://github.com/rafaelvitoadrian/VitoExplorer/releases/tag/v1.1.1
+0386a8128535e68579a9af2e2e22b4023f06761b9dd8193a11bb137c081f3917
 Checklist https://github.com/rafaelvitoadrian/VitoExplorer/blob/v1.1.1/docs/TEST-1.1.md
 Panduan versi https://github.com/rafaelvitoadrian/VitoExplorer/blob/v1.1.1/README.md
 
